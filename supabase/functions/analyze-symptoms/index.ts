@@ -137,14 +137,22 @@ Deno.serve(async (req: Request) => {
 
       try {
         const res = await fetch(apiUrl);
-        if (!res.ok) return json({ kcd: null });
+        if (!res.ok) {
+          const errBody = await res.text();
+          return json({ kcd: null, debug: { status: res.status, body: errBody.slice(0, 300) } }, 502);
+        }
         const data = await res.json();
+        if (data?.OpenAPI_ServiceResponse) {
+          const errMsg = data.OpenAPI_ServiceResponse?.cmmMsgHeader?.errMsg ?? '알 수 없는 오류';
+          const authMsg = data.OpenAPI_ServiceResponse?.cmmMsgHeader?.returnAuthMsg ?? '';
+          return json({ kcd: null, debug: { apiError: errMsg, detail: authMsg } }, 502);
+        }
         const items = data?.response?.body?.items?.item;
         const first = Array.isArray(items) ? items[0] : items;
         if (!first) return json({ kcd: null });
         return json({ kcd: { code: String(first.dissCd ?? ''), name: String(first.dissNm ?? query) } });
-      } catch {
-        return json({ kcd: null });
+      } catch (err) {
+        return json({ kcd: null, debug: { exception: err instanceof Error ? err.message : String(err) } }, 502);
       }
     }
 
@@ -159,8 +167,16 @@ Deno.serve(async (req: Request) => {
 
       try {
         const res = await fetch(apiUrl);
-        if (!res.ok) return json({ drugs: [] });
+        if (!res.ok) {
+          const errBody = await res.text();
+          return json({ drugs: [], debug: { status: res.status, body: errBody.slice(0, 300) } }, 502);
+        }
         const data = await res.json();
+        if (data?.OpenAPI_ServiceResponse) {
+          const errMsg = data.OpenAPI_ServiceResponse?.cmmMsgHeader?.errMsg ?? '알 수 없는 오류';
+          const authMsg = data.OpenAPI_ServiceResponse?.cmmMsgHeader?.returnAuthMsg ?? '';
+          return json({ drugs: [], debug: { apiError: errMsg, detail: authMsg } }, 502);
+        }
         const items = data?.body?.items;
         const list = Array.isArray(items) ? items : items ? [items] : [];
         const drugs = list.map((d: Record<string, unknown>) => ({
@@ -171,8 +187,8 @@ Deno.serve(async (req: Request) => {
           precautions: [d.atpnQesitm, d.intrcQesitm, d.seQesitm].filter(Boolean).map(String).join(' ') || '주의사항 정보 없음',
         }));
         return json({ drugs });
-      } catch {
-        return json({ drugs: [] });
+      } catch (err) {
+        return json({ drugs: [], debug: { exception: err instanceof Error ? err.message : String(err) } }, 502);
       }
     }
 

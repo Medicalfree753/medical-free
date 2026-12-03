@@ -118,32 +118,32 @@ export default function DiseaseDetail({ result, onBack, onRestart }: Props) {
             </span>
             대표적인 증상
           </h2>
-          <ul className="mt-4 space-y-2.5">
+          <div className="mt-4 flex flex-wrap gap-2">
             {d.painAreas.map((p) => (
-              <li
+              <span
                 key={`pa-${p}`}
-                className={`rounded-xl px-4 py-3 text-[15px] ${
+                className={`rounded-full border px-3.5 py-2 text-sm ${
                   checkedSymptoms.has(p)
-                    ? 'bg-brand-50 font-bold text-brand-700'
-                    : 'bg-neutral-50 text-ink-600'
+                    ? 'border-brand-300 bg-brand-50 font-bold text-brand-700'
+                    : 'border-neutral-200 bg-neutral-50 text-ink-600'
                 }`}
               >
-                통증 부위: {PAIN_LABEL[p]}
-              </li>
+                {PAIN_LABEL[p]}
+              </span>
             ))}
             {d.symptoms.map((s) => (
-              <li
+              <span
                 key={s}
-                className={`rounded-xl px-4 py-3 text-[15px] ${
+                className={`rounded-full border px-3.5 py-2 text-sm ${
                   result.matchedSymptoms.includes(s)
-                    ? 'bg-brand-50 font-bold text-brand-700'
-                    : 'bg-neutral-50 text-ink-600'
+                    ? 'border-brand-300 bg-brand-50 font-bold text-brand-700'
+                    : 'border-neutral-200 bg-neutral-50 text-ink-600'
                 }`}
               >
                 {SYMPTOM_LABEL[s] ?? s}
-              </li>
+              </span>
             ))}
-          </ul>
+          </div>
         </section>
 
         <section className="rounded-3xl border border-neutral-200 bg-white p-5">
