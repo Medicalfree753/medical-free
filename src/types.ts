@@ -33,6 +33,7 @@ export interface Disease {
   treatments: string[];
   dangerSigns: string;
   otcMeds: string[];
+  otcKeywords?: string[];
   severity?: 'emergency' | 'high';
 }
 

@@ -20,6 +20,7 @@ export function aiToMatchResult(ai: AiDisease, index: number): MatchResult {
       treatments: ai.treatments,
       dangerSigns,
       otcMeds: ai.isEmergency ? [] : [ai.otcGuidance],
+      otcKeywords: ai.otcKeywords,
       severity,
     },
     percent: ai.matchScore,
@@ -30,19 +31,3 @@ export function aiToMatchResult(ai: AiDisease, index: number): MatchResult {
   };
 }
 
-export function getAiDisease(result: MatchResult, index: number): AiDisease | null {
-  if (!result.disease.id.startsWith('ai-')) return null;
-  return {
-    diseaseName: result.disease.name,
-    matchScore: result.percent,
-    isEmergency: result.disease.severity === 'emergency',
-    summary: result.disease.summary,
-    causes: result.disease.cause,
-    symptoms: result.disease.symptoms,
-    matchedUserSymptoms: result.matchedKeywords,
-    treatments: result.disease.treatments,
-    department: result.disease.department,
-    otcKeywords: [],
-    otcGuidance: result.disease.otcMeds[0] ?? '',
-  };
-}

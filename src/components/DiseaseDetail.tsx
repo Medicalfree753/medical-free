@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react';
 import { AlertTriangle, ArrowLeft, Building2, ChevronDown, Pill, Stethoscope, Wallet } from 'lucide-react';
 import { SYMPTOM_LABEL, PAIN_LABEL } from '@/data/options';
 import { fetchKcdCode, fetchDrugs } from '@/lib/aiClient';
-import { getAiDisease } from '@/lib/aiAdapter';
 import type { MatchResult } from '@/types';
 import type { KcdCode, DrugInfo } from '@/types/ai';
 
@@ -66,7 +65,7 @@ export default function DiseaseDetail({ result, onBack, onRestart }: Props) {
     }
 
     if (isAiResult && !isEmergency) {
-      const keyword = d.otcMeds[0] ?? d.name;
+      const keyword = d.otcKeywords?.[0] || d.name;
       fetchDrugs(keyword).then((v) => !cancelled && setDrugs(v));
     }
 

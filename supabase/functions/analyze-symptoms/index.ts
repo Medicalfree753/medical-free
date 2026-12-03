@@ -48,6 +48,7 @@ const SYSTEM_PROMPT = `당신은 한국 일반인을 위한 건강 문진 보조
 - matchScore는 증상 일치도를 0~100 정수로 평가하세요.
 - 동일한 diseaseName을 중복 출력하지 마세요.
 - symptoms, matchedUserSymptoms, treatments, otcKeywords는 반드시 배열로 작성하세요.
+- symptoms, matchedUserSymptoms, otcKeywords는 반드시 한국어로 작성하세요. 영어 단어(예: cough, throat, fever)를 그대로 쓰지 말고 한글 의학 용어(예: 기침, 목 통증, 발열)로 출력하세요.
 - isEmergency가 true이면 otcGuidance는 '복용 금지 - 즉시 응급실 방문 필요'로만 작성하세요.
 - 의학적으로 근거 없는 추측은 하지 말고, 일반적 감별 진단 기준으로 평가하세요.`;
 

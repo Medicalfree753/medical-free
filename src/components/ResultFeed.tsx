@@ -121,7 +121,7 @@ export default function ResultFeed({ answers, results, source, aiError, onSelect
                   ))}
                   {r.matchedKeywords.map((k) => (
                     <span key={`k-${k}`} className="rounded-full bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-700">
-                      "{k}"
+                      "{SYMPTOM_LABEL[k] ?? PAIN_LABEL[k] ?? k}"
                     </span>
                   ))}
                   {r.matchedFoods.map((f) => (

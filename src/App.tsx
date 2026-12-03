@@ -50,6 +50,16 @@ export default function App() {
   const [results, setResults] = useState<MatchResult[]>([]);
   const [resultSource, setResultSource] = useState<'ai' | 'fallback'>('fallback');
   const [aiError, setAiError] = useState<string | null>(null);
+
+  const applyResults = (r: {
+    results: MatchResult[];
+    source: 'ai' | 'fallback';
+    error: string | null;
+  }) => {
+    setResults(r.results);
+    setResultSource(r.source);
+    setAiError(r.error);
+  };
   const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -61,7 +71,7 @@ export default function App() {
   const progress = view.page === 'wizard' ? ((step - 1) / TOTAL_STEPS) * 100 : view.page === 'loading' ? 100 : 100;
 
   const submit = () => {
-    const promise = (async () => {
+    const promise = (async (): Promise<{ results: MatchResult[]; source: 'ai' | 'fallback'; error: string | null }> => {
       try {
         const ai = await requestAiAnalysis({
           gender: answers.basic.gender,
@@ -75,13 +85,13 @@ export default function App() {
           foodNote: answers.foodNote,
           freeText: answers.freeText,
         });
-        setResultSource('ai');
-        setAiError(null);
-        return ai.diseases.map(aiToMatchResult);
+        return { results: ai.diseases.map(aiToMatchResult), source: 'ai', error: null };
       } catch (err) {
-        setResultSource('fallback');
-        setAiError(err instanceof Error ? err.message : '알 수 없는 오류');
-        return analyzeSymptoms(answers);
+        return {
+          results: analyzeSymptoms(answers),
+          source: 'fallback',
+          error: err instanceof Error ? err.message : '알 수 없는 오류',
+        };
       }
     })();
     setView({ page: 'loading', promise });
@@ -191,8 +201,8 @@ export default function App() {
                 <LoadingScreen
                   onDone={async () => {
                     const r = await view.promise;
-                    setResults(r);
-                    setView({ page: 'result', source: resultSource });
+                    applyResults(r);
+                    setView({ page: 'result', source: r.source });
                   }}
                 />
               )}
