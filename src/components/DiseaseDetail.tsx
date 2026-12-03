@@ -50,9 +50,20 @@ function DrugAccordionCard({ drug }: { drug: DrugInfo }) {
 
 export default function DiseaseDetail({ result, onBack, onRestart }: Props) {
   const d = result.disease;
-  const checkedSymptoms = new Set([...result.matchedSymptoms, ...result.matchedPain]);
   const isAiResult = d.id.startsWith('ai-');
   const isEmergency = d.severity === 'emergency';
+
+  const keywordTexts = result.matchedKeywords.map(
+    (k) => (SYMPTOM_LABEL[k] ?? PAIN_LABEL[k] ?? k).replace(/\s+/g, ''),
+  );
+  const labelMatched = (label: string) => {
+    const t = label.replace(/\s+/g, '');
+    return keywordTexts.some((k) => t.includes(k) || k.includes(t));
+  };
+  const painChecked = (p: string) =>
+    isAiResult ? labelMatched(PAIN_LABEL[p]) : result.matchedSymptoms.includes(p) || result.matchedPain.includes(p);
+  const symptomChecked = (s: string) =>
+    isAiResult ? labelMatched(SYMPTOM_LABEL[s] ?? s) : result.matchedSymptoms.includes(s);
 
   const [kcd, setKcd] = useState<KcdCode | null>(null);
   const [drugs, setDrugs] = useState<DrugInfo[]>([]);
@@ -123,7 +134,7 @@ export default function DiseaseDetail({ result, onBack, onRestart }: Props) {
               <span
                 key={`pa-${p}`}
                 className={`rounded-full border px-3.5 py-2 text-sm ${
-                  checkedSymptoms.has(p)
+                  painChecked(p)
                     ? 'border-brand-300 bg-brand-50 font-bold text-brand-700'
                     : 'border-neutral-200 bg-neutral-50 text-ink-600'
                 }`}
@@ -135,7 +146,7 @@ export default function DiseaseDetail({ result, onBack, onRestart }: Props) {
               <span
                 key={s}
                 className={`rounded-full border px-3.5 py-2 text-sm ${
-                  result.matchedSymptoms.includes(s)
+                  symptomChecked(s)
                     ? 'border-brand-300 bg-brand-50 font-bold text-brand-700'
                     : 'border-neutral-200 bg-neutral-50 text-ink-600'
                 }`}
