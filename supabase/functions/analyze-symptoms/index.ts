@@ -1,0 +1,210 @@
+const corsHeaders = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Client-Info, Apikey',
+};
+
+function json(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+  });
+}
+
+interface AnalysisAnswers {
+  gender: string | null;
+  age: string;
+  height: string;
+  weight: string;
+  fever: string | null;
+  painAreas: string[];
+  symptoms: string[];
+  recentFoods: string[];
+  foodNote: string;
+  freeText: string;
+}
+
+const SYSTEM_PROMPT = `당신은 한국 일반인을 위한 건강 문진 보조 AI입니다. 사용자가 보낸 문진 데이터를 분석해 가장 의심되는 질환 3가지를 추론하세요.
+
+응답은 반드시 아래 JSON 형식만 출력해야 합니다. 마크다운 코드펜스나 설명 문장 없이 JSON 배열만 출력하세요.
+
+[
+  {
+    "diseaseName": "한국어 공식 질병명 (예: 급성 위염, 세균성 식중독)",
+    "matchScore": 0부터 100 사이 정수,
+    "isEmergency": true 또는 false (응급실 즉시 방문이 필요한 위중 질환 여부),
+    "summary": "카드뉴스용 한 줄 핵심 요약",
+    "causes": "발병 원인. 사용자가 섭취한 음식 및 생활 요인과의 연관성을 반드시 포함",
+    "symptoms": ["대표 증상1", "대표 증상2", "대표 증상3"],
+    "matchedUserSymptoms": ["사용자가 입력한 내용 중 이 질병과 일치하는 핵심 키워드1", "키워드2"],
+    "treatments": ["병원 치료법 또는 집에서의 생활 관리 수칙1", "수칙2", "수칙3", "수칙4"],
+    "department": "권장 진료과 (예: 소화기내과, 이비인후과)",
+    "otcKeywords": ["약국 상비약 검색용 핵심 효능 키워드 1-2개 (예: 제산제, 진통, 소화불량)"],
+    "otcGuidance": "약국 일반의약품 복용 안내 및 주의사항. isEmergency가 true이면 반드시 '복용 금지 - 즉시 응급실 방문 필요'로 작성"
+  }
+]
+
+규칙:
+- matchScore는 증상 일치도를 0~100 정수로 평가하세요.
+- 동일한 diseaseName을 중복 출력하지 마세요.
+- symptoms, matchedUserSymptoms, treatments, otcKeywords는 반드시 배열로 작성하세요.
+- isEmergency가 true이면 otcGuidance는 '복용 금지 - 즉시 응급실 방문 필요'로만 작성하세요.
+- 의학적으로 근거 없는 추측은 하지 말고, 일반적 감별 진단 기준으로 평가하세요.`;
+
+function buildUserPrompt(a: AnalysisAnswers): string {
+  return `문진 데이터:
+- 성별: ${a.gender === 'male' ? '남성' : a.gender === 'female' ? '여성' : '미입력'}
+- 나이: ${a.age || '미입력'}세 (만나이)
+- 키: ${a.height || '미입력'}cm / 몸무게: ${a.weight || '미입력'}kg
+- 체온 단계: ${a.fever === 'none' ? '열 없음' : a.fever === 'low' ? '미열' : a.fever === 'moderate' ? '중등도 발열' : a.fever === 'high' ? '고열' : a.fever === 'unknown' ? '열감/오한' : '미입력'}
+- 통증 부위: ${a.painAreas.length ? a.painAreas.join(', ') : '없음'}
+- 동반 증상: ${a.symptoms.length ? a.symptoms.join(', ') : '없음'}
+- 최근 48시간 섭취 음식: ${a.recentFoods.length ? a.recentFoods.join(', ') : '없음'}
+- 음식 상세 메모: ${a.foodNote || '없음'}
+- 주관식 상세 증상: ${a.freeText || '없음'}`;
+}
+
+async function callGemini(answers: AnalysisAnswers): Promise<unknown> {
+  const apiKey = Deno.env.get('GEMINI_API_KEY');
+  if (!apiKey) {
+    throw new Error('GEMINI_API_KEY 시크릿이 설정되어 있지 않습니다.');
+  }
+
+  const res = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${apiKey}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
+        contents: [{ role: 'user', parts: [{ text: buildUserPrompt(answers) }] }],
+        generationConfig: {
+          responseMimeType: 'application/json',
+          temperature: 0.4,
+        },
+      }),
+    },
+  );
+
+  if (!res.ok) {
+    const body = await res.text();
+    throw new Error(`Gemini API 오류 (${res.status}): ${body.slice(0, 200)}`);
+  }
+
+  const data = await res.json();
+  const text: string | undefined = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+  if (!text) throw new Error('Gemini 응답에 텍스트가 없습니다.');
+
+  return JSON.parse(text);
+}
+
+function isValidDiseaseArray(value: unknown): value is Record<string, unknown>[] {
+  return Array.isArray(value) && value.length > 0 && value.every((d) => d && typeof d === 'object' && typeof (d as Record<string, unknown>).diseaseName === 'string');
+}
+
+Deno.serve(async (req: Request) => {
+  if (req.method === 'OPTIONS') {
+    return new Response(null, { status: 200, headers: corsHeaders });
+  }
+
+  try {
+    const url = new URL(req.url);
+    const route = url.pathname.replace('/analyze-symptoms', '').replace('/', '');
+
+    if (req.method === 'GET' && route === 'health') {
+      return json({
+        status: 'ok',
+        secrets: {
+          GEMINI_API_KEY: !!Deno.env.get('GEMINI_API_KEY'),
+          HLIS_API_KEY: !!Deno.env.get('HLIS_API_KEY'),
+          MFDS_API_KEY: !!Deno.env.get('MFDS_API_KEY'),
+        },
+      });
+    }
+
+    if (req.method === 'GET' && route === 'kcd') {
+      const query = url.searchParams.get('q');
+      if (!query) return json({ error: '검색어가 필요합니다.' }, 400);
+
+      const serviceKey = Deno.env.get('HLIS_API_KEY');
+      if (!serviceKey) return json({ error: 'HLIS_API_KEY 시크릿이 설정되어 있지 않습니다.' }, 500);
+
+      const apiUrl = `https://apis.data.go.kr/B551182/DissMediaCodeInfoService1/getDissNameCodeList1?serviceKey=${encodeURIComponent(serviceKey)}&numOfRows=5&pageNo=1&dissNm=${encodeURIComponent(query)}&_type=json`;
+
+      try {
+        const res = await fetch(apiUrl);
+        if (!res.ok) return json({ kcd: null });
+        const data = await res.json();
+        const items = data?.response?.body?.items?.item;
+        const first = Array.isArray(items) ? items[0] : items;
+        if (!first) return json({ kcd: null });
+        return json({ kcd: { code: String(first.dissCd ?? ''), name: String(first.dissNm ?? query) } });
+      } catch {
+        return json({ kcd: null });
+      }
+    }
+
+    if (req.method === 'GET' && route === 'drugs') {
+      const keyword = url.searchParams.get('q');
+      if (!keyword) return json({ error: '검색어가 필요합니다.' }, 400);
+
+      const serviceKey = Deno.env.get('MFDS_API_KEY');
+      if (!serviceKey) return json({ error: 'MFDS_API_KEY 시크릿이 설정되어 있지 않습니다.' }, 500);
+
+      const apiUrl = `https://apis.data.go.kr/1471000/DrbEasyDrugInfoService/getDrbEasyDrugList?serviceKey=${encodeURIComponent(serviceKey)}&numOfRows=5&pageNo=1&type=json&itemName=${encodeURIComponent(keyword)}`;
+
+      try {
+        const res = await fetch(apiUrl);
+        if (!res.ok) return json({ drugs: [] });
+        const data = await res.json();
+        const items = data?.body?.items;
+        const list = Array.isArray(items) ? items : items ? [items] : [];
+        const drugs = list.map((d: Record<string, unknown>) => ({
+          itemName: String(d.itemName ?? ''),
+          entpName: String(d.entpName ?? ''),
+          efficacy: String(d.efcyQesitm ?? ''),
+          usage: String(d.useMethodQesitm ?? ''),
+          precautions: [d.atpnQesitm, d.intrcQesitm, d.seQesitm].filter(Boolean).map(String).join(' ') || '주의사항 정보 없음',
+        }));
+        return json({ drugs });
+      } catch {
+        return json({ drugs: [] });
+      }
+    }
+
+    if (req.method === 'POST') {
+      const body = await req.json();
+      const answers: AnalysisAnswers | undefined = body?.answers;
+      if (!answers || typeof answers !== 'object') {
+        return json({ error: '문진 데이터가 필요합니다.' }, 400);
+      }
+
+      const parsed = await callGemini(answers);
+      if (!isValidDiseaseArray(parsed)) {
+        return json({ error: 'Gemini 응답을 파싱하지 못했습니다.' }, 500);
+      }
+
+      const diseases = parsed.map((d) => ({
+        diseaseName: String(d.diseaseName),
+        matchScore: Number(d.matchScore) || 0,
+        isEmergency: Boolean(d.isEmergency),
+        summary: String(d.summary ?? ''),
+        causes: String(d.causes ?? ''),
+        symptoms: Array.isArray(d.symptoms) ? d.symptoms.map(String) : [],
+        matchedUserSymptoms: Array.isArray(d.matchedUserSymptoms) ? d.matchedUserSymptoms.map(String) : [],
+        treatments: Array.isArray(d.treatments) ? d.treatments.map(String) : [],
+        department: String(d.department ?? ''),
+        otcKeywords: Array.isArray(d.otcKeywords) ? d.otcKeywords.map(String) : [],
+        otcGuidance: String(d.otcGuidance ?? ''),
+      }));
+
+      return json({ source: 'ai', diseases });
+    }
+
+    return json({ error: '지원하지 않는 경로입니다.' }, 404);
+  } catch (err) {
+    return json({ error: err instanceof Error ? err.message : '서버 오류가 발생했습니다.' }, 500);
+  }
+});
+
+// redeploy 2026-12-03T01:21:04Z

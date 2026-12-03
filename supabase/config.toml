@@ -1,0 +1,3 @@
+[functions.analyze-symptoms]
+verify_jwt = false
+entrypoint = "./functions/analyze-symptoms/index.ts"
