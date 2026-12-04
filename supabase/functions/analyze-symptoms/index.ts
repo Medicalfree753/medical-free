@@ -102,6 +102,10 @@ async function callGemini(answers: AnalysisAnswers): Promise<unknown> {
   return JSON.parse(text);
 }
 
+function encodeServiceKey(key: string): string {
+  return key.includes('%') ? key : encodeURIComponent(key);
+}
+
 function isValidDiseaseArray(value: unknown): value is Record<string, unknown>[] {
   return Array.isArray(value) && value.length > 0 && value.every((d) => d && typeof d === 'object' && typeof (d as Record<string, unknown>).diseaseName === 'string');
 }
@@ -133,26 +137,42 @@ Deno.serve(async (req: Request) => {
       const serviceKey = Deno.env.get('HLIS_API_KEY');
       if (!serviceKey) return json({ error: 'HLIS_API_KEY 시크릿이 설정되어 있지 않습니다.' }, 500);
 
-      const apiUrl = `https://apis.data.go.kr/B551182/DissMediaCodeInfoService1/getDissNameCodeList1?serviceKey=${encodeURIComponent(serviceKey)}&numOfRows=5&pageNo=1&dissNm=${encodeURIComponent(query)}&_type=json`;
+      const apiUrl = `https://apis.data.go.kr/B551182/DissMediaCodeInfoService1/getDissNameCodeList1?serviceKey=${encodeServiceKey(serviceKey)}&numOfRows=5&pageNo=1&dissNm=${encodeURIComponent(query)}&_type=json`;
 
       try {
         const res = await fetch(apiUrl);
+        const raw = await res.text();
         if (!res.ok) {
-          const errBody = await res.text();
-          return json({ kcd: null, debug: { status: res.status, body: errBody.slice(0, 300) } }, 502);
+          return json({ kcd: null, debugError: { httpStatus: res.status, body: raw.slice(0, 300) } }, 502);
         }
-        const data = await res.json();
+        if (raw.trimStart().startsWith('<')) {
+          const resultMsg = raw.match(/<resultMsg>([\s\S]*?)<\/resultMsg>/)?.[1]?.trim();
+          return json({ kcd: null, debugError: { httpStatus: res.status, kind: 'xml', resultMsg: resultMsg ?? raw.slice(0, 200) } }, 502);
+        }
+        let data: Record<string, unknown>;
+        try {
+          data = JSON.parse(raw);
+        } catch {
+          return json({ kcd: null, debugError: { httpStatus: res.status, kind: 'unparseable', body: raw.slice(0, 300) } }, 502);
+        }
         if (data?.OpenAPI_ServiceResponse) {
-          const errMsg = data.OpenAPI_ServiceResponse?.cmmMsgHeader?.errMsg ?? '알 수 없는 오류';
-          const authMsg = data.OpenAPI_ServiceResponse?.cmmMsgHeader?.returnAuthMsg ?? '';
-          return json({ kcd: null, debug: { apiError: errMsg, detail: authMsg } }, 502);
+          const header = (data.OpenAPI_ServiceResponse as Record<string, unknown>)?.cmmMsgHeader as Record<string, unknown> | undefined;
+          return json({
+            kcd: null,
+            debugError: {
+              httpStatus: res.status,
+              resultMsg: String(header?.errMsg ?? '알 수 없는 오류'),
+              detail: String(header?.returnAuthMsg ?? ''),
+              code: String(header?.returnReasonCode ?? ''),
+            },
+          }, 502);
         }
         const items = data?.response?.body?.items?.item;
         const first = Array.isArray(items) ? items[0] : items;
         if (!first) return json({ kcd: null });
         return json({ kcd: { code: String(first.dissCd ?? ''), name: String(first.dissNm ?? query) } });
       } catch (err) {
-        return json({ kcd: null, debug: { exception: err instanceof Error ? err.message : String(err) } }, 502);
+        return json({ kcd: null, debugError: { exception: err instanceof Error ? err.message : String(err) } }, 502);
       }
     }
 
@@ -163,19 +183,35 @@ Deno.serve(async (req: Request) => {
       const serviceKey = Deno.env.get('MFDS_API_KEY');
       if (!serviceKey) return json({ error: 'MFDS_API_KEY 시크릿이 설정되어 있지 않습니다.' }, 500);
 
-      const apiUrl = `https://apis.data.go.kr/1471000/DrbEasyDrugInfoService/getDrbEasyDrugList?serviceKey=${encodeURIComponent(serviceKey)}&numOfRows=5&pageNo=1&type=json&itemName=${encodeURIComponent(keyword)}`;
+      const apiUrl = `https://apis.data.go.kr/1471000/DrbEasyDrugInfoService/getDrbEasyDrugList?serviceKey=${encodeServiceKey(serviceKey)}&numOfRows=5&pageNo=1&type=json&itemName=${encodeURIComponent(keyword)}`;
 
       try {
         const res = await fetch(apiUrl);
+        const raw = await res.text();
         if (!res.ok) {
-          const errBody = await res.text();
-          return json({ drugs: [], debug: { status: res.status, body: errBody.slice(0, 300) } }, 502);
+          return json({ drugs: [], debugError: { httpStatus: res.status, body: raw.slice(0, 300) } }, 502);
         }
-        const data = await res.json();
+        if (raw.trimStart().startsWith('<')) {
+          const resultMsg = raw.match(/<resultMsg>([\s\S]*?)<\/resultMsg>/)?.[1]?.trim();
+          return json({ drugs: [], debugError: { httpStatus: res.status, kind: 'xml', resultMsg: resultMsg ?? raw.slice(0, 200) } }, 502);
+        }
+        let data: Record<string, unknown>;
+        try {
+          data = JSON.parse(raw);
+        } catch {
+          return json({ drugs: [], debugError: { httpStatus: res.status, kind: 'unparseable', body: raw.slice(0, 300) } }, 502);
+        }
         if (data?.OpenAPI_ServiceResponse) {
-          const errMsg = data.OpenAPI_ServiceResponse?.cmmMsgHeader?.errMsg ?? '알 수 없는 오류';
-          const authMsg = data.OpenAPI_ServiceResponse?.cmmMsgHeader?.returnAuthMsg ?? '';
-          return json({ drugs: [], debug: { apiError: errMsg, detail: authMsg } }, 502);
+          const header = (data.OpenAPI_ServiceResponse as Record<string, unknown>)?.cmmMsgHeader as Record<string, unknown> | undefined;
+          return json({
+            drugs: [],
+            debugError: {
+              httpStatus: res.status,
+              resultMsg: String(header?.errMsg ?? '알 수 없는 오류'),
+              detail: String(header?.returnAuthMsg ?? ''),
+              code: String(header?.returnReasonCode ?? ''),
+            },
+          }, 502);
         }
         const items = data?.body?.items;
         const list = Array.isArray(items) ? items : items ? [items] : [];
@@ -188,7 +224,7 @@ Deno.serve(async (req: Request) => {
         }));
         return json({ drugs });
       } catch (err) {
-        return json({ drugs: [], debug: { exception: err instanceof Error ? err.message : String(err) } }, 502);
+        return json({ drugs: [], debugError: { exception: err instanceof Error ? err.message : String(err) } }, 502);
       }
     }
 
