@@ -72,11 +72,12 @@ export default function DiseaseDetail({ result, onBack, onRestart }: Props) {
     let cancelled = false;
 
     if (isAiResult) {
-      fetchKcdCode(d.name).then((v) => !cancelled && setKcd(v));
+      const kcdTerm = d.diseaseKeyword || d.name;
+      fetchKcdCode(kcdTerm).then((v) => !cancelled && setKcd(v));
     }
 
     if (isAiResult && !isEmergency) {
-      const keyword = d.otcKeywords?.[0] || d.name;
+      const keyword = d.drugKeyword || d.otcKeywords?.[0] || d.name;
       fetchDrugs(keyword).then((v) => !cancelled && setDrugs(v));
     }
 

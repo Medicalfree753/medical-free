@@ -21,6 +21,8 @@ export function aiToMatchResult(ai: AiDisease, index: number): MatchResult {
       dangerSigns,
       otcMeds: ai.isEmergency ? [] : [ai.otcGuidance],
       otcKeywords: ai.otcKeywords,
+      drugKeyword: ai.drugKeyword,
+      diseaseKeyword: ai.diseaseKeyword,
       severity,
     },
     percent: ai.matchScore,

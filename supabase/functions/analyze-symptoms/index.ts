@@ -40,6 +40,8 @@ const SYSTEM_PROMPT = `당신은 한국 일반인을 위한 건강 문진 보조
     "treatments": ["병원 치료법 또는 집에서의 생활 관리 수칙1", "수칙2", "수칙3", "수칙4"],
     "department": "권장 진료과 (예: 소화기내과, 이비인후과)",
     "otcKeywords": ["약국 상비약 검색용 핵심 효능 키워드 1-2개 (예: 제산제, 진통, 소화불량)"],
+    "drugKeyword": "식약처 효능 검색용 핵심 증상 단어 1개 (예: 감기, 두통, 기침, 소화불량, 복통, 근육통, 피부염)",
+    "diseaseKeyword": "심평원 질병코드 검색용 핵심 병명 2~4글자 (예: '급성 위염' -> '위염', '긴장성 두통' -> '두통')",
     "otcGuidance": "약국 일반의약품 복용 안내 및 주의사항. isEmergency가 true이면 반드시 '복용 금지 - 즉시 응급실 방문 필요'로 작성"
   }
 ]
@@ -48,6 +50,8 @@ const SYSTEM_PROMPT = `당신은 한국 일반인을 위한 건강 문진 보조
 - matchScore는 증상 일치도를 0~100 정수로 평가하세요.
 - 동일한 diseaseName을 중복 출력하지 마세요.
 - symptoms, matchedUserSymptoms, treatments, otcKeywords는 반드시 배열로 작성하세요.
+- diseaseKeyword는 공식 질병명에서 수식어를 제거한 핵심 병명 2~4글자로 작성하세요.
+- drugKeyword는 약국에서 효능 검색에 쓰는 핵심 증상 단어 1개로 작성하세요.
 - symptoms, matchedUserSymptoms, otcKeywords는 반드시 한국어로 작성하세요. 영어 단어(예: cough, throat, fever)를 그대로 쓰지 말고 한글 의학 용어(예: 기침, 목 통증, 발열)로 출력하세요.
 - isEmergency가 true이면 otcGuidance는 '복용 금지 - 즉시 응급실 방문 필요'로만 작성하세요.
 - 의학적으로 근거 없는 추측은 하지 말고, 일반적 감별 진단 기준으로 평가하세요.`;
@@ -137,42 +141,45 @@ Deno.serve(async (req: Request) => {
       const serviceKey = Deno.env.get('HLIS_API_KEY');
       if (!serviceKey) return json({ error: 'HLIS_API_KEY 시크릿이 설정되어 있지 않습니다.' }, 500);
 
-      const apiUrl = `https://apis.data.go.kr/B551182/DissMediaCodeInfoService1/getDissNameCodeList1?serviceKey=${encodeServiceKey(serviceKey)}&numOfRows=5&pageNo=1&dissNm=${encodeURIComponent(query)}&_type=json`;
+      const apiUrl = `https://apis.data.go.kr/B551182/diseaseInfoService1/getDissNameCodeList?serviceKey=${encodeServiceKey(serviceKey)}&numOfRows=5&pageNo=1&sickType=1&medTp=2&diseaseType=SICK_NM&searchText=${encodeURIComponent(query)}&_type=json`;
 
       try {
         const res = await fetch(apiUrl);
         const raw = await res.text();
         if (!res.ok) {
-          return json({ kcd: null, debugError: { httpStatus: res.status, body: raw.slice(0, 300) } }, 502);
+          return json({ kcd: null, debugError: { api: '심평원 질병정보서비스', httpStatus: res.status, body: raw.slice(0, 300), searchTerm: query } }, 502);
         }
         if (raw.trimStart().startsWith('<')) {
           const resultMsg = raw.match(/<resultMsg>([\s\S]*?)<\/resultMsg>/)?.[1]?.trim();
-          return json({ kcd: null, debugError: { httpStatus: res.status, kind: 'xml', resultMsg: resultMsg ?? raw.slice(0, 200) } }, 502);
+          const resultCode = raw.match(/<resultCode>([\s\S]*?)<\/resultCode>/)?.[1]?.trim();
+          return json({ kcd: null, debugError: { api: '심평원 질병정보서비스', httpStatus: res.status, kind: 'xml', resultCode, resultMsg: resultMsg ?? raw.slice(0, 200), searchTerm: query } }, 502);
         }
         let data: Record<string, unknown>;
         try {
           data = JSON.parse(raw);
         } catch {
-          return json({ kcd: null, debugError: { httpStatus: res.status, kind: 'unparseable', body: raw.slice(0, 300) } }, 502);
+          return json({ kcd: null, debugError: { api: '심평원 질병정보서비스', httpStatus: res.status, kind: 'unparseable', body: raw.slice(0, 300), searchTerm: query } }, 502);
         }
         if (data?.OpenAPI_ServiceResponse) {
           const header = (data.OpenAPI_ServiceResponse as Record<string, unknown>)?.cmmMsgHeader as Record<string, unknown> | undefined;
           return json({
             kcd: null,
             debugError: {
+              api: '심평원 질병정보서비스',
               httpStatus: res.status,
+              resultCode: String(header?.returnReasonCode ?? ''),
               resultMsg: String(header?.errMsg ?? '알 수 없는 오류'),
               detail: String(header?.returnAuthMsg ?? ''),
-              code: String(header?.returnReasonCode ?? ''),
+              searchTerm: query,
             },
           }, 502);
         }
         const items = data?.response?.body?.items?.item;
         const first = Array.isArray(items) ? items[0] : items;
-        if (!first) return json({ kcd: null });
+        if (!first) return json({ kcd: null, debugError: { api: '심평원 질병정보서비스', resultCode: 'EMPTY', resultMsg: '검색 결과 0건', searchTerm: query } });
         return json({ kcd: { code: String(first.dissCd ?? ''), name: String(first.dissNm ?? query) } });
       } catch (err) {
-        return json({ kcd: null, debugError: { exception: err instanceof Error ? err.message : String(err) } }, 502);
+        return json({ kcd: null, debugError: { api: '심평원 질병정보서비스', searchTerm: query, exception: err instanceof Error ? err.message : String(err) } }, 502);
       }
     }
 
@@ -183,38 +190,42 @@ Deno.serve(async (req: Request) => {
       const serviceKey = Deno.env.get('MFDS_API_KEY');
       if (!serviceKey) return json({ error: 'MFDS_API_KEY 시크릿이 설정되어 있지 않습니다.' }, 500);
 
-      const apiUrl = `https://apis.data.go.kr/1471000/DrbEasyDrugInfoService/getDrbEasyDrugList?serviceKey=${encodeServiceKey(serviceKey)}&numOfRows=5&pageNo=1&type=json&itemName=${encodeURIComponent(keyword)}`;
+      const apiUrl = `https://apis.data.go.kr/1471000/DrbEasyDrugInfoService/getDrbEasyDrugList?serviceKey=${encodeServiceKey(serviceKey)}&numOfRows=5&pageNo=1&type=json&efcyQesitm=${encodeURIComponent(keyword)}`;
 
       try {
         const res = await fetch(apiUrl);
         const raw = await res.text();
         if (!res.ok) {
-          return json({ drugs: [], debugError: { httpStatus: res.status, body: raw.slice(0, 300) } }, 502);
+          return json({ drugs: [], debugError: { api: '식약처 e약은요', httpStatus: res.status, body: raw.slice(0, 300), searchTerm: keyword } }, 502);
         }
         if (raw.trimStart().startsWith('<')) {
           const resultMsg = raw.match(/<resultMsg>([\s\S]*?)<\/resultMsg>/)?.[1]?.trim();
-          return json({ drugs: [], debugError: { httpStatus: res.status, kind: 'xml', resultMsg: resultMsg ?? raw.slice(0, 200) } }, 502);
+          const resultCode = raw.match(/<resultCode>([\s\S]*?)<\/resultCode>/)?.[1]?.trim();
+          return json({ drugs: [], debugError: { api: '식약처 e약은요', httpStatus: res.status, kind: 'xml', resultCode, resultMsg: resultMsg ?? raw.slice(0, 200), searchTerm: keyword } }, 502);
         }
         let data: Record<string, unknown>;
         try {
           data = JSON.parse(raw);
         } catch {
-          return json({ drugs: [], debugError: { httpStatus: res.status, kind: 'unparseable', body: raw.slice(0, 300) } }, 502);
+          return json({ drugs: [], debugError: { api: '식약처 e약은요', httpStatus: res.status, kind: 'unparseable', body: raw.slice(0, 300), searchTerm: keyword } }, 502);
         }
         if (data?.OpenAPI_ServiceResponse) {
           const header = (data.OpenAPI_ServiceResponse as Record<string, unknown>)?.cmmMsgHeader as Record<string, unknown> | undefined;
           return json({
             drugs: [],
             debugError: {
+              api: '식약처 e약은요',
               httpStatus: res.status,
+              resultCode: String(header?.returnReasonCode ?? ''),
               resultMsg: String(header?.errMsg ?? '알 수 없는 오류'),
               detail: String(header?.returnAuthMsg ?? ''),
-              code: String(header?.returnReasonCode ?? ''),
+              searchTerm: keyword,
             },
           }, 502);
         }
         const items = data?.body?.items;
         const list = Array.isArray(items) ? items : items ? [items] : [];
+        if (list.length === 0) return json({ drugs: [], debugError: { api: '식약처 e약은요', resultCode: 'EMPTY', resultMsg: '검색 결과 0건', searchTerm: keyword } });
         const drugs = list.map((d: Record<string, unknown>) => ({
           itemName: String(d.itemName ?? ''),
           entpName: String(d.entpName ?? ''),
@@ -251,6 +262,8 @@ Deno.serve(async (req: Request) => {
         treatments: Array.isArray(d.treatments) ? d.treatments.map(String) : [],
         department: String(d.department ?? ''),
         otcKeywords: Array.isArray(d.otcKeywords) ? d.otcKeywords.map(String) : [],
+        drugKeyword: String(d.drugKeyword ?? ''),
+        diseaseKeyword: String(d.diseaseKeyword ?? ''),
         otcGuidance: String(d.otcGuidance ?? ''),
       }));
 

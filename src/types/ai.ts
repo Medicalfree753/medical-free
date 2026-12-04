@@ -24,6 +24,8 @@ export interface AiDisease {
   treatments: string[];
   department: string;
   otcKeywords: string[];
+  drugKeyword: string;
+  diseaseKeyword: string;
   otcGuidance: string;
 }
 
