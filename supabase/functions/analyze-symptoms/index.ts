@@ -180,7 +180,7 @@ Deno.serve(async (req: Request) => {
               },
             };
           }
-          const items = data?.response?.body?.items?.item;
+          const items = (data as any)?.response?.body?.items?.item;
           const first = Array.isArray(items) ? items[0] : items;
           if (!first) return { ok: false as const, debugError: { api: '심평원 질병정보서비스', resultCode: 'EMPTY', resultMsg: '검색 결과 0건', medTp, searchTerm: query } };
           return {
@@ -207,7 +207,7 @@ Deno.serve(async (req: Request) => {
       const keyword = url.searchParams.get('q');
       if (!keyword) return json({ error: '검색어가 필요합니다.' }, 400);
 
-      const serviceKey = Deno.env.get('MFDS_API_KEY');
+      const serviceKey = Deno.env.get('MFDS_API_KEY') ?? Deno.env.get('HLIS_API_KEY');
       if (!serviceKey) return json({ error: 'MFDS_API_KEY 시크릿이 설정되어 있지 않습니다.' }, 500);
 
       const apiUrl = `https://apis.data.go.kr/1471000/DrbEasyDrugInfoService/getDrbEasyDrugList?serviceKey=${encodeServiceKey(serviceKey)}&numOfRows=5&pageNo=1&type=json&efcyQesitm=${encodeURIComponent(keyword)}`;
@@ -223,14 +223,14 @@ Deno.serve(async (req: Request) => {
           const resultCode = raw.match(/<resultCode>([\s\S]*?)<\/resultCode>/)?.[1]?.trim();
           return json({ drugs: [], debugError: { api: '식약처 e약은요', httpStatus: res.status, kind: 'xml', resultCode, resultMsg: resultMsg ?? raw.slice(0, 200), searchTerm: keyword } }, 502);
         }
-        let data: Record<string, unknown>;
+        let data: any;
         try {
           data = JSON.parse(raw);
         } catch {
           return json({ drugs: [], debugError: { api: '식약처 e약은요', httpStatus: res.status, kind: 'unparseable', body: raw.slice(0, 300), searchTerm: keyword } }, 502);
         }
         if (data?.OpenAPI_ServiceResponse) {
-          const header = (data.OpenAPI_ServiceResponse as Record<string, unknown>)?.cmmMsgHeader as Record<string, unknown> | undefined;
+          const header = data.OpenAPI_ServiceResponse?.cmmMsgHeader;
           return json({
             drugs: [],
             debugError: {
@@ -243,7 +243,7 @@ Deno.serve(async (req: Request) => {
             },
           }, 502);
         }
-        const items = data?.body?.items;
+        const items = data?.body?.items ?? data?.response?.body?.items?.item ?? data?.response?.body?.items;
         const list = Array.isArray(items) ? items : items ? [items] : [];
         if (list.length === 0) return json({ drugs: [], debugError: { api: '식약처 e약은요', resultCode: 'EMPTY', resultMsg: '검색 결과 0건', searchTerm: keyword } });
         const drugs = list.map((d: Record<string, unknown>) => ({
@@ -295,5 +295,3 @@ Deno.serve(async (req: Request) => {
     return json({ error: err instanceof Error ? err.message : '서버 오류가 발생했습니다.' }, 500);
   }
 });
-
-// redeploy 2026-12-03T01:21:04Z
