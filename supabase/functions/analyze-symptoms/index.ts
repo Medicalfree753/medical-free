@@ -141,43 +141,63 @@ Deno.serve(async (req: Request) => {
       const serviceKey = Deno.env.get('HLIS_API_KEY');
       if (!serviceKey) return json({ error: 'HLIS_API_KEY 시크릿이 설정되어 있지 않습니다.' }, 500);
 
-      const apiUrl = `https://apis.data.go.kr/B551182/diseaseInfoService1/getDissNameCodeList?serviceKey=${encodeServiceKey(serviceKey)}&numOfRows=5&pageNo=1&sickType=1&medTp=2&diseaseType=SICK_NM&searchText=${encodeURIComponent(query)}&_type=json`;
+      const buildHlisUrl = (medTp: number) =>
+        `https://apis.data.go.kr/B551182/diseaseInfoService1/getDissNameCodeList1?serviceKey=${encodeServiceKey(serviceKey)}&numOfRows=5&pageNo=1&sickType=1&medTp=${medTp}&diseaseType=SICK_NM&searchText=${encodeURIComponent(query)}&_type=json`;
+
+      const parseHlisError = (raw: string, status: number, kind: string) => ({
+        api: '심평원 질병정보서비스',
+        kind,
+        httpStatus: status,
+        resultCode: raw.match(/<resultCode>([\s\S]*?)<\/resultCode>/)?.[1]?.trim(),
+        resultMsg: raw.match(/<resultMsg>([\s\S]*?)<\/resultMsg>/)?.[1]?.trim() ?? raw.slice(0, 200),
+        body: raw.slice(0, 300),
+        searchTerm: query,
+      });
 
       try {
-        const res = await fetch(apiUrl);
-        const raw = await res.text();
-        if (!res.ok) {
-          return json({ kcd: null, debugError: { api: '심평원 질병정보서비스', httpStatus: res.status, body: raw.slice(0, 300), searchTerm: query } }, 502);
+        const fetchHlis = async (medTp: number) => {
+          const res = await fetch(buildHlisUrl(medTp));
+          const raw = await res.text();
+          if (!res.ok) return { ok: false as const, debugError: parseHlisError(raw, res.status, 'http') };
+          if (raw.trimStart().startsWith('<')) return { ok: false as const, debugError: parseHlisError(raw, res.status, 'xml') };
+          let data: Record<string, unknown>;
+          try {
+            data = JSON.parse(raw);
+          } catch {
+            return { ok: false as const, debugError: parseHlisError(raw, res.status, 'unparseable') };
+          }
+          if (data?.OpenAPI_ServiceResponse) {
+            const header = (data.OpenAPI_ServiceResponse as Record<string, unknown>)?.cmmMsgHeader as Record<string, unknown> | undefined;
+            return {
+              ok: false as const,
+              debugError: {
+                api: '심평원 질병정보서비스',
+                httpStatus: res.status,
+                resultCode: String(header?.returnReasonCode ?? ''),
+                resultMsg: String(header?.errMsg ?? '알 수 없는 오류'),
+                detail: String(header?.returnAuthMsg ?? ''),
+                searchTerm: query,
+              },
+            };
+          }
+          const items = data?.response?.body?.items?.item;
+          const first = Array.isArray(items) ? items[0] : items;
+          if (!first) return { ok: false as const, debugError: { api: '심평원 질병정보서비스', resultCode: 'EMPTY', resultMsg: '검색 결과 0건', medTp, searchTerm: query } };
+          return {
+            ok: true as const,
+            kcd: { code: String(first.sickCd ?? first.dissCd ?? ''), name: String(first.sickNm ?? first.dissNm ?? query) },
+          };
+        };
+
+        let attempt = await fetchHlis(2);
+        if (!attempt.ok) {
+          const retry = await fetchHlis(1);
+          if (retry.ok) attempt = retry;
         }
-        if (raw.trimStart().startsWith('<')) {
-          const resultMsg = raw.match(/<resultMsg>([\s\S]*?)<\/resultMsg>/)?.[1]?.trim();
-          const resultCode = raw.match(/<resultCode>([\s\S]*?)<\/resultCode>/)?.[1]?.trim();
-          return json({ kcd: null, debugError: { api: '심평원 질병정보서비스', httpStatus: res.status, kind: 'xml', resultCode, resultMsg: resultMsg ?? raw.slice(0, 200), searchTerm: query } }, 502);
+        if (!attempt.ok) {
+          return json({ kcd: null, debugError: { ...attempt.debugError, retries: ['medTp=2', 'medTp=1'] } }, 502);
         }
-        let data: Record<string, unknown>;
-        try {
-          data = JSON.parse(raw);
-        } catch {
-          return json({ kcd: null, debugError: { api: '심평원 질병정보서비스', httpStatus: res.status, kind: 'unparseable', body: raw.slice(0, 300), searchTerm: query } }, 502);
-        }
-        if (data?.OpenAPI_ServiceResponse) {
-          const header = (data.OpenAPI_ServiceResponse as Record<string, unknown>)?.cmmMsgHeader as Record<string, unknown> | undefined;
-          return json({
-            kcd: null,
-            debugError: {
-              api: '심평원 질병정보서비스',
-              httpStatus: res.status,
-              resultCode: String(header?.returnReasonCode ?? ''),
-              resultMsg: String(header?.errMsg ?? '알 수 없는 오류'),
-              detail: String(header?.returnAuthMsg ?? ''),
-              searchTerm: query,
-            },
-          }, 502);
-        }
-        const items = data?.response?.body?.items?.item;
-        const first = Array.isArray(items) ? items[0] : items;
-        if (!first) return json({ kcd: null, debugError: { api: '심평원 질병정보서비스', resultCode: 'EMPTY', resultMsg: '검색 결과 0건', searchTerm: query } });
-        return json({ kcd: { code: String(first.dissCd ?? ''), name: String(first.dissNm ?? query) } });
+        return json({ kcd: attempt.kcd });
       } catch (err) {
         return json({ kcd: null, debugError: { api: '심평원 질병정보서비스', searchTerm: query, exception: err instanceof Error ? err.message : String(err) } }, 502);
       }
