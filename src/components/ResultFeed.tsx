@@ -1,4 +1,5 @@
-import { AlertTriangle, ArrowRight, FileSearch, RotateCcw, Sparkles, User } from 'lucide-react';
+import { useState } from 'react';
+import { AlertTriangle, ArrowRight, ChevronDown, ChevronUp, FileSearch, RotateCcw, Sparkles, User } from 'lucide-react';
 import { FEVER_LABEL, FOOD_LABEL, PAIN_LABEL, SYMPTOM_LABEL } from '@/data/options';
 import type { Answers, MatchResult } from '@/types';
 
@@ -29,8 +30,14 @@ const badgeTone = (r: MatchResult) => {
   return 'bg-ink-500';
 };
 
+const INITIAL_VISIBLE_COUNT = 3;
+
 export default function ResultFeed({ answers, results, source, aiError, onSelect, onRestart }: Props) {
+  const [expanded, setExpanded] = useState(false);
   const emergency = answers.symptoms.includes('sob') || answers.painAreas.includes('chest');
+
+  const visibleResults = expanded ? results : results.slice(0, INITIAL_VISIBLE_COUNT);
+  const hiddenCount = Math.max(0, results.length - INITIAL_VISIBLE_COUNT);
 
   return (
     <div className="animate-fade-in-up">
@@ -90,11 +97,11 @@ export default function ResultFeed({ answers, results, source, aiError, onSelect
       )}
 
       <div className="mt-5 space-y-5">
-        {results.map((r, i) => (
+        {visibleResults.map((r, i) => (
           <button
             key={r.disease.id}
             onClick={() => onSelect(r)}
-            style={{ animationDelay: `${i * 70}ms` }}
+            style={{ animationDelay: `${(i % INITIAL_VISIBLE_COUNT) * 70}ms` }}
             className="block w-full overflow-hidden rounded-3xl border border-neutral-200 bg-white text-left shadow-sm transition hover:shadow-md active:scale-[0.99] animate-fade-in-up"
           >
             <div className={`flex items-center justify-between px-5 py-3 ${badgeTone(r)}`}>
@@ -141,9 +148,29 @@ export default function ResultFeed({ answers, results, source, aiError, onSelect
         ))}
       </div>
 
+      {hiddenCount > 0 && (
+        <button
+          type="button"
+          onClick={() => setExpanded((prev) => !prev)}
+          className="mt-5 flex w-full items-center justify-center gap-1.5 rounded-2xl border border-brand-200 bg-brand-50/70 py-4 text-sm font-bold text-brand-700 transition hover:bg-brand-50 active:scale-[0.99]"
+        >
+          {expanded ? (
+            <>
+              주요 3개 질환만 보기
+              <ChevronUp className="h-4 w-4" />
+            </>
+          ) : (
+            <>
+              다른 의심 질환 더보기 (+{hiddenCount}개)
+              <ChevronDown className="h-4 w-4" />
+            </>
+          )}
+        </button>
+      )}
+
       <button
         onClick={onRestart}
-        className="mt-7 flex w-full items-center justify-center gap-2 rounded-2xl border border-neutral-200 bg-white py-5 text-base font-bold text-ink-600 transition hover:bg-neutral-50"
+        className="mt-5 flex w-full items-center justify-center gap-2 rounded-2xl border border-neutral-200 bg-white py-5 text-base font-bold text-ink-600 transition hover:bg-neutral-50"
       >
         <RotateCcw className="h-5 w-5" />
         처음부터 다시 문진하기
