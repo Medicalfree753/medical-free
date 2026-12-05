@@ -40,7 +40,7 @@ const SYSTEM_PROMPT = `당신은 한국 일반인을 위한 건강 문진 보조
     "treatments": ["병원 치료법 또는 집에서의 생활 관리 수칙1", "수칙2", "수칙3", "수칙4"],
     "department": "권장 진료과 (예: 소화기내과, 이비인후과)",
     "otcKeywords": ["약국 상비약 검색용 핵심 효능 키워드 1-2개 (예: 제산제, 진통, 소화불량)"],
-    "drugKeyword": "식약처 효능 검색용 핵심 증상 단어 1개 (예: 감기, 두통, 기침, 소화불량, 복통, 근육통, 피부염)",
+    "drugKeyword": "상비약 검색용 핵심 증상 단어 1개 (예: 감기, 두통, 기침, 소화불량, 복통, 근육통, 피부염)",
     "diseaseKeyword": "심평원 질병코드 검색용 핵심 병명 2~4글자 (예: '급성 위염' -> '위염', '긴장성 두통' -> '두통')",
     "otcGuidance": "약국 일반의약품 복용 안내 및 주의사항. isEmergency가 true이면 반드시 '복용 금지 - 즉시 응급실 방문 필요'로 작성"
   }
@@ -52,7 +52,7 @@ const SYSTEM_PROMPT = `당신은 한국 일반인을 위한 건강 문진 보조
 - symptoms, matchedUserSymptoms, treatments, otcKeywords는 반드시 배열로 작성하세요.
 - diseaseKeyword는 공식 질병명에서 수식어를 제거한 핵심 병명 2~4글자로 작성하세요.
 - drugKeyword는 약국에서 효능 검색에 쓰는 핵심 증상 단어 1개로 작성하세요.
-- symptoms, matchedUserSymptoms, otcKeywords는 반드시 한국어로 작성하세요. 영어 단어(예: cough, throat, fever)를 그대로 쓰지 말고 한글 의학 용어(예: 기침, 목 통증, 발열)로 출력하세요.
+- symptoms, matchedUserSymptoms, otcKeywords는 반드시 한국어로 작성하세요.
 - isEmergency가 true이면 otcGuidance는 '복용 금지 - 즉시 응급실 방문 필요'로만 작성하세요.
 - 의학적으로 근거 없는 추측은 하지 말고, 일반적 감별 진단 기준으로 평가하세요.`;
 
@@ -150,7 +150,6 @@ Deno.serve(async (req: Request) => {
         secrets: {
           GEMINI_API_KEY: !!Deno.env.get('GEMINI_API_KEY'),
           HLIS_API_KEY: !!Deno.env.get('HLIS_API_KEY'),
-          MFDS_API_KEY: !!Deno.env.get('MFDS_API_KEY'),
         },
       });
     }
@@ -208,103 +207,9 @@ Deno.serve(async (req: Request) => {
       }
     }
 
+    // 상비약 조회는 프론트엔드 내장 DB(src/data/mfdsDrugs.json)로 이전됨 (구버전 호출 호환용 빈 배열 반환)
     if (req.method === 'GET' && route === 'drugs') {
-      const paramQ = url.searchParams.get('q');
-      const rawKeyword = !paramQ || paramQ === 'undefined' || paramQ === 'null' || paramQ.trim() === '' ? '통증' : paramQ.trim();
-
-      const serviceKey = Deno.env.get('MFDS_API_KEY') ?? Deno.env.get('HLIS_API_KEY');
-      if (!serviceKey) return json({ error: 'MFDS_API_KEY 시크릿이 설정되어 있지 않습니다.' }, 500);
-
-      const toMfdsSymptomWord = (q: string): string => {
-        if (/제산|위염|위산|속쓰림|역류|식도|위궤양|위장|알마겔|겔포스/.test(q)) return '속쓰림';
-        if (/소화|체함|더부룩|과식|훼스탈|베아제/.test(q)) return '소화불량';
-        if (/지사|설사|장염|식중독|배탈|복통|경련|정로환|스멕타/.test(q)) return '복통';
-        if (/진통|두통|편두통|치통|소염|아세트아미노펜|이부프로펜|나프록센|타이레놀|게보린/.test(q)) return '두통';
-        if (/해열|발열|감기|인후|편도|목|콧물|코막힘|비인두|판콜|판피린/.test(q)) return '감기';
-        if (/기침|가래|기관지|천식|진해|거담/.test(q)) return '기침';
-        if (/알레르기|항히스타민|비염|두드러기|가려움|피부|습진|연고|지르텍/.test(q)) return '알레르기';
-        if (/근육|염좌|관절|요통|허리|어깨|타박|파스/.test(q)) return '근육통';
-        if (/변비|둘코락스/.test(q)) return '변비';
-        if (/멀미|어지럼|구토|메스꺼움/.test(q)) return '멀미';
-        return '통증'; // 매칭되지 않는 모든 애매한 키워드는 무조건 '통증'으로 검색되도록 최종 안전장치
-      };
-
-      const callMfdsApi = async (paramName: 'efcyQesitm' | 'itemName', searchWord: string) => {
-        const apiUrl = `https://apis.data.go.kr/1471000/DrbEasyDrugInfoService/getDrbEasyDrugList?serviceKey=${encodeServiceKey(serviceKey)}&numOfRows=5&pageNo=1&type=json&${paramName}=${encodeURIComponent(searchWord)}`;
-        const res = await fetch(apiUrl);
-        const raw = await res.text();
-        if (!res.ok) {
-          return { ok: false as const, error: { api: '식약처 e약은요', httpStatus: res.status, body: raw.slice(0, 300), searchTerm: searchWord }, list: [] };
-        }
-        if (raw.trimStart().startsWith('<')) {
-          const resultMsg = raw.match(/<resultMsg>([\s\S]*?)<\/resultMsg>/)?.[1]?.trim();
-          const resultCode = raw.match(/<resultCode>([\s\S]*?)<\/resultCode>/)?.[1]?.trim();
-          return { ok: false as const, error: { api: '식약처 e약은요', httpStatus: res.status, kind: 'xml', resultCode, resultMsg: resultMsg ?? raw.slice(0, 200), searchTerm: searchWord }, list: [] };
-        }
-        let data: any;
-        try {
-          data = JSON.parse(raw);
-        } catch {
-          return { ok: false as const, error: { api: '식약처 e약은요', httpStatus: res.status, kind: 'unparseable', body: raw.slice(0, 300), searchTerm: searchWord }, list: [] };
-        }
-        if (data?.OpenAPI_ServiceResponse) {
-          const header = data.OpenAPI_ServiceResponse?.cmmMsgHeader;
-          return {
-            ok: false as const,
-            error: {
-              api: '식약처 e약은요',
-              httpStatus: res.status,
-              resultCode: String(header?.returnReasonCode ?? ''),
-              resultMsg: String(header?.errMsg ?? '알 수 없는 오류'),
-              detail: String(header?.returnAuthMsg ?? ''),
-              searchTerm: searchWord,
-            },
-            list: [],
-          };
-        }
-        const items = data?.body?.items ?? data?.response?.body?.items?.item ?? data?.response?.body?.items;
-        const list = Array.isArray(items) ? items : items ? [items] : [];
-        return { ok: true as const, error: null, list };
-      };
-
-      try {
-        const mappedWord = toMfdsSymptomWord(rawKeyword);
-        let result = await callMfdsApi('efcyQesitm', mappedWord);
-
-        if (!result.ok) {
-          return json({ drugs: [], debugError: result.error }, 502);
-        }
-
-        if (result.list.length === 0 && mappedWord !== rawKeyword) {
-          const retry = await callMfdsApi('efcyQesitm', rawKeyword);
-          if (retry.ok && retry.list.length > 0) result = retry;
-        }
-
-        if (result.list.length === 0) {
-          const byName = await callMfdsApi('itemName', rawKeyword);
-          if (byName.ok && byName.list.length > 0) result = byName;
-        }
-
-        if (result.list.length === 0 && mappedWord !== '통증') {
-          const fallback = await callMfdsApi('efcyQesitm', '통증');
-          if (fallback.ok && fallback.list.length > 0) result = fallback;
-        }
-
-        if (result.list.length === 0) {
-          return json({ drugs: [], debugError: { api: '식약처 e약은요', resultCode: 'EMPTY', resultMsg: '검색 결과 0건', searchTerm: mappedWord } });
-        }
-
-        const drugs = result.list.map((d: Record<string, unknown>) => ({
-          itemName: String(d.itemName ?? ''),
-          entpName: String(d.entpName ?? ''),
-          efficacy: String(d.efcyQesitm ?? ''),
-          usage: String(d.useMethodQesitm ?? ''),
-          precautions: [d.atpnQesitm, d.intrcQesitm, d.seQesitm].filter(Boolean).map(String).join(' ') || '주의사항 정보 없음',
-        }));
-        return json({ drugs });
-      } catch (err) {
-        return json({ drugs: [], debugError: { exception: err instanceof Error ? err.message : String(err) } }, 502);
-      }
+      return json({ drugs: [], notice: '프론트엔드 내장 DB(mfdsDrugs.json)로 이전되었습니다.' });
     }
 
     if (req.method === 'POST') {
