@@ -204,8 +204,9 @@ Deno.serve(async (req: Request) => {
     }
 
     if (req.method === 'GET' && route === 'drugs') {
-      const keyword = url.searchParams.get('q');
-      if (!keyword) return json({ error: '검색어가 필요합니다.' }, 400);
+      const paramQ = url.searchParams.get('q');
+      const rawKeyword = !paramQ || paramQ === 'undefined' || paramQ === 'null' || paramQ.trim() === '' ? '통증' : paramQ.trim();
+      const keyword = rawKeyword;
 
       const serviceKey = Deno.env.get('MFDS_API_KEY') ?? Deno.env.get('HLIS_API_KEY');
       if (!serviceKey) return json({ error: 'MFDS_API_KEY 시크릿이 설정되어 있지 않습니다.' }, 500);
