@@ -13,34 +13,67 @@ interface Props {
 
 function DrugAccordionCard({ drug }: { drug: DrugInfo }) {
   const [open, setOpen] = useState(false);
+  const [showPrecautions, setShowPrecautions] = useState(false);
 
   return (
-    <div className="overflow-hidden rounded-xl border border-neutral-200 bg-white">
+    <div className="overflow-hidden rounded-2xl border border-neutral-200 bg-white shadow-sm">
       <button
+        type="button"
         onClick={() => setOpen(!open)}
-        className="flex w-full items-center justify-between px-4 py-3.5 text-left"
+        className="flex w-full items-center justify-between gap-3 px-4 py-4 text-left transition hover:bg-neutral-50"
       >
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-sm font-bold text-ink-900">{drug.itemName}</span>
-          <span className="block text-xs text-ink-400">{drug.entpName}</span>
+          <span className="block break-keep text-base font-bold leading-snug text-ink-900">
+            {drug.itemName}
+          </span>
+          <span className="mt-1 block text-sm text-ink-400">{drug.entpName}</span>
         </span>
         <ChevronDown
-          className={`h-4 w-4 shrink-0 text-ink-400 transition-transform ${open ? 'rotate-180' : ''}`}
+          className={`h-5 w-5 shrink-0 text-ink-400 transition-transform ${open ? 'rotate-180' : ''}`}
         />
       </button>
+
       {open && (
-        <div className="space-y-3 border-t border-neutral-100 px-4 py-4 animate-fade-in">
+        <div className="space-y-4 border-t border-neutral-100 bg-neutral-50/50 px-4 py-4 animate-fade-in">
           <div>
-            <p className="text-xs font-bold text-brand-700">효능</p>
-            <p className="mt-1 text-xs leading-relaxed text-ink-600">{drug.efficacy || '정보 없음'}</p>
+            <p className="text-sm font-bold text-brand-700">효능 · 효과</p>
+            <p className="mt-1.5 break-keep text-[15px] leading-relaxed text-ink-700">
+              {drug.efficacy || '정보 없음'}
+            </p>
           </div>
+
           <div>
-            <p className="text-xs font-bold text-brand-700">복용법</p>
-            <p className="mt-1 text-xs leading-relaxed text-ink-600">{drug.usage || '정보 없음'}</p>
+            <p className="text-sm font-bold text-brand-700">복용법 (용법 · 용량)</p>
+            <p className="mt-1.5 break-keep text-[15px] leading-relaxed text-ink-700">
+              {drug.usage || '정보 없음'}
+            </p>
           </div>
-          <div>
-            <p className="text-xs font-bold text-amber-600">주의사항</p>
-            <p className="mt-1 text-xs leading-relaxed text-ink-600">{drug.precautions || '정보 없음'}</p>
+
+          <div className="pt-1">
+            <button
+              type="button"
+              onClick={() => setShowPrecautions(!showPrecautions)}
+              className="flex w-full items-center justify-between rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-left transition hover:bg-amber-100/70"
+            >
+              <span className="flex items-center gap-1.5 text-sm font-bold text-amber-800">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+                복용 시 주의사항 확인
+              </span>
+              <span className="flex items-center gap-1 text-xs font-bold text-amber-700">
+                {showPrecautions ? '숨기기' : '펼쳐보기'}
+                <ChevronDown
+                  className={`h-4 w-4 transition-transform ${showPrecautions ? 'rotate-180' : ''}`}
+                />
+              </span>
+            </button>
+
+            {showPrecautions && (
+              <div className="mt-2 rounded-xl border border-amber-200/70 bg-white p-3.5 animate-fade-in">
+                <p className="break-keep text-[15px] leading-relaxed text-ink-700">
+                  {drug.precautions || '정보 없음'}
+                </p>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -208,15 +241,17 @@ export default function DiseaseDetail({ result, onBack, onRestart }: Props) {
                 <AlertTriangle className="h-4 w-4 shrink-0" />
                 임의 약물 복용 금지 - 즉시 응급실 방문 필요
               </p>
-              <p className="mt-2 text-xs leading-relaxed text-rose-600">
+              <p className="mt-2 text-sm leading-relaxed text-rose-600">
                 이 질환은 응급 질환으로 추정됩니다. 약국 약으로 대처하지 말고 지체 없이 응급실을 방문하세요.
               </p>
             </div>
           ) : (
             <>
               {drugs.length > 0 && (
-                <div className="mt-4 space-y-2.5">
-                  <p className="text-xs font-bold text-ink-500">식약처 등록 일반의약품 실시간 조회 결과</p>
+                <div className="mt-4 space-y-3">
+                  <p className="text-sm font-bold text-ink-500">
+                    식약처 'e약은요' 등록 일반의약품 정보
+                  </p>
                   {drugs.map((drug) => (
                     <DrugAccordionCard key={drug.itemName} drug={drug} />
                   ))}
@@ -225,13 +260,13 @@ export default function DiseaseDetail({ result, onBack, onRestart }: Props) {
 
               <ul className="mt-4 space-y-2.5">
                 {d.otcMeds.map((m, i) => (
-                  <li key={i} className="rounded-xl bg-neutral-50 px-4 py-3.5 text-sm leading-relaxed text-ink-600">
+                  <li key={i} className="rounded-xl bg-neutral-50 px-4 py-3.5 text-[15px] leading-relaxed text-ink-600">
                     {m}
                   </li>
                 ))}
               </ul>
               {drugs.length === 0 && isAiResult && (
-                <p className="mt-3 text-xs text-ink-400">실시간 약품 정보를 불러올 수 없어 AI 안내만 표시됩니다.</p>
+                <p className="mt-3 text-sm text-ink-400">해당 증상의 일반의약품 정보를 불러올 수 없어 AI 안내만 표시됩니다.</p>
               )}
             </>
           )}
