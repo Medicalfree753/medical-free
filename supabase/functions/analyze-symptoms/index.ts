@@ -1,3 +1,5 @@
+import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.3';
+
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
@@ -22,6 +24,88 @@ interface AnalysisAnswers {
   recentFoods?: string[];
   foodNote?: string;
   freeText?: string;
+}
+
+function getSupabaseAdmin() {
+  const url = Deno.env.get('SUPABASE_URL')?.trim();
+  const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')?.trim();
+  if (!url || !serviceRoleKey) return null;
+  return createClient(url, serviceRoleKey, {
+    auth: { persistSession: false },
+  });
+}
+
+function normalizeList(items?: string[]): string[] {
+  if (!Array.isArray(items)) return [];
+  return Array.from(
+    new Set(
+      items
+        .map((s) => String(s).trim().toLowerCase().replace(/\s+/g, ''))
+        .filter(Boolean),
+    ),
+  ).sort((a, b) => a.localeCompare(b, 'ko'));
+}
+
+function buildCacheKey(a: AnalysisAnswers): {
+  cacheKey: string | null;
+  symptomsRaw: string;
+} {
+  const freeText = (a.freeText ?? '').trim();
+  const foodNote = (a.foodNote ?? '').trim();
+
+  const painList = normalizeList(a.painAreas);
+  const sympList = normalizeList(a.symptoms);
+  const foodList = normalizeList(a.recentFoods);
+
+  const ageNum = Number(a.age);
+  const ageBucket = !Number.isNaN(ageNum) && ageNum > 0
+    ? `${Math.floor(ageNum / 10) * 10}대`
+    : (a.age ?? '').trim().toLowerCase();
+
+  const gender = (a.gender ?? '').trim().toLowerCase();
+  const fever = (a.fever ?? '').trim().toLowerCase();
+
+  const rawSummary = [
+    sympList.length ? `증상:${sympList.join(',')}` : '',
+    painList.length ? `통증:${painList.join(',')}` : '',
+    fever ? `체온:${fever}` : '',
+    foodList.length ? `음식:${foodList.join(',')}` : '',
+    ageBucket ? `연령:${ageBucket}` : '',
+    gender ? `성별:${gender}` : '',
+    foodNote ? `음식메모:${foodNote}` : '',
+    freeText ? `상세:${freeText}` : '',
+  ]
+    .filter(Boolean)
+    .join(' | ');
+
+  // 자유 서술형이나 음식 메모가 길면(25자 초과) 일회성 사례로 간주하여 캐싱 제외
+  if (freeText.length > 25 || foodNote.length > 25) {
+    return { cacheKey: null, symptomsRaw: rawSummary || '자유서술문진' };
+  }
+
+  // 핵심 선택 항목이 전혀 없고 짧은 텍스트만 있으면 텍스트를 증상 키에 반영
+  const normFree = freeText.toLowerCase().replace(/\s+/g, '');
+  const normFoodNote = foodNote.toLowerCase().replace(/\s+/g, '');
+
+  const parts = [
+    sympList.length ? `sym:${sympList.join('+')}` : '',
+    painList.length ? `pain:${painList.join('+')}` : '',
+    fever ? `fev:${fever}` : '',
+    foodList.length ? `food:${foodList.join('+')}` : '',
+    ageBucket ? `age:${ageBucket}` : '',
+    gender ? `gen:${gender}` : '',
+    normFoodNote ? `fnote:${normFoodNote}` : '',
+    normFree ? `text:${normFree}` : '',
+  ].filter(Boolean);
+
+  if (parts.length === 0) {
+    return { cacheKey: null, symptomsRaw: rawSummary };
+  }
+
+  return {
+    cacheKey: parts.join('|'),
+    symptomsRaw: rawSummary || parts.join('|'),
+  };
 }
 
 const SYSTEM_PROMPT = `당신은 한국 일반인을 위한 건강 문진 보조 AI입니다. 사용자가 보낸 문진 데이터를 분석해 가장 의심되는 질환 3가지를 추론하세요.
@@ -150,6 +234,7 @@ Deno.serve(async (req: Request) => {
         secrets: {
           GEMINI_API_KEY: !!Deno.env.get('GEMINI_API_KEY'),
           HLIS_API_KEY: !!Deno.env.get('HLIS_API_KEY'),
+          SUPABASE_SERVICE_ROLE_KEY: !!Deno.env.get('SUPABASE_SERVICE_ROLE_KEY'),
         },
       });
     }
@@ -219,6 +304,41 @@ Deno.serve(async (req: Request) => {
         return json({ error: '문진 데이터가 필요합니다.' }, 400);
       }
 
+      const supabase = getSupabaseAdmin();
+      const { cacheKey, symptomsRaw } = buildCacheKey(answers);
+
+      // 1. Cache Hit 확인: 동일 증상 조합이 DB에 이미 학습·저장되어 있으면 즉시 반환 (API 호출 0회)
+      if (supabase && cacheKey) {
+        try {
+          const { data: cachedRow, error: selectError } = await supabase
+            .from('symptom_cache')
+            .select('result_json, hit_count')
+            .eq('cache_key', cacheKey)
+            .maybeSingle();
+
+          if (!selectError && cachedRow && Array.isArray(cachedRow.result_json) && cachedRow.result_json.length > 0) {
+            // 검색 횟수(hit_count) 및 최근 조회 시각 비동기 업데이트
+            await supabase
+              .from('symptom_cache')
+              .update({
+                hit_count: (Number(cachedRow.hit_count) || 1) + 1,
+                updated_at: new Date().toISOString(),
+              })
+              .eq('cache_key', cacheKey);
+
+            return json({
+              source: 'ai',
+              cached: true,
+              hitCount: (Number(cachedRow.hit_count) || 1) + 1,
+              diseases: cachedRow.result_json,
+            });
+          }
+        } catch (_cacheReadErr) {
+          // 캐시 조회 실패 시 서비스 중단을 막기 위해 정상 AI 호출로 진행
+        }
+      }
+
+      // 2. Cache Miss: Gemini API 호출로 실시간 분석 수행
       const parsed = await callGemini(answers);
       if (!isValidDiseaseArray(parsed)) {
         return json({ error: 'Gemini 응답을 파싱하지 못했습니다.' }, 500);
@@ -240,7 +360,25 @@ Deno.serve(async (req: Request) => {
         otcGuidance: String(d.otcGuidance ?? ''),
       }));
 
-      return json({ source: 'ai', diseases });
+      // 3. AI 분석이 정상 성공한 결과를 symptom_cache 테이블에 자동 학습 저장 (upsert)
+      if (supabase && cacheKey && diseases.length > 0) {
+        try {
+          await supabase.from('symptom_cache').upsert(
+            {
+              cache_key: cacheKey,
+              symptoms_raw: symptomsRaw,
+              result_json: diseases,
+              hit_count: 1,
+              updated_at: new Date().toISOString(),
+            },
+            { onConflict: 'cache_key' },
+          );
+        } catch (_cacheWriteErr) {
+          // 캐시 저장 실패 시에도 사용자 응답은 정상 반환
+        }
+      }
+
+      return json({ source: 'ai', cached: false, diseases });
     }
 
     return json({ error: '지원하지 않는 경로입니다.' }, 404);
