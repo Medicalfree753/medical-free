@@ -12,16 +12,16 @@ function json(body: unknown, status = 200) {
 }
 
 interface AnalysisAnswers {
-  gender: string | null;
-  age: string;
-  height: string;
-  weight: string;
-  fever: string | null;
-  painAreas: string[];
-  symptoms: string[];
-  recentFoods: string[];
-  foodNote: string;
-  freeText: string;
+  gender?: string | null;
+  age?: string;
+  height?: string;
+  weight?: string;
+  fever?: string | null;
+  painAreas?: string[];
+  symptoms?: string[];
+  recentFoods?: string[];
+  foodNote?: string;
+  freeText?: string;
 }
 
 const SYSTEM_PROMPT = `당신은 한국 일반인을 위한 건강 문진 보조 AI입니다. 사용자가 보낸 문진 데이터를 분석해 가장 의심되는 질환 3가지를 추론하세요.
@@ -57,57 +57,72 @@ const SYSTEM_PROMPT = `당신은 한국 일반인을 위한 건강 문진 보조
 - 의학적으로 근거 없는 추측은 하지 말고, 일반적 감별 진단 기준으로 평가하세요.`;
 
 function buildUserPrompt(a: AnalysisAnswers): string {
+  const pain = Array.isArray(a.painAreas) && a.painAreas.length ? a.painAreas.join(', ') : '없음';
+  const symp = Array.isArray(a.symptoms) && a.symptoms.length ? a.symptoms.join(', ') : '없음';
+  const foods = Array.isArray(a.recentFoods) && a.recentFoods.length ? a.recentFoods.join(', ') : '없음';
+
   return `문진 데이터:
 - 성별: ${a.gender === 'male' ? '남성' : a.gender === 'female' ? '여성' : '미입력'}
 - 나이: ${a.age || '미입력'}세 (만나이)
 - 키: ${a.height || '미입력'}cm / 몸무게: ${a.weight || '미입력'}kg
 - 체온 단계: ${a.fever === 'none' ? '열 없음' : a.fever === 'low' ? '미열' : a.fever === 'moderate' ? '중등도 발열' : a.fever === 'high' ? '고열' : a.fever === 'unknown' ? '열감/오한' : '미입력'}
-- 통증 부위: ${a.painAreas.length ? a.painAreas.join(', ') : '없음'}
-- 동반 증상: ${a.symptoms.length ? a.symptoms.join(', ') : '없음'}
-- 최근 48시간 섭취 음식: ${a.recentFoods.length ? a.recentFoods.join(', ') : '없음'}
+- 통증 부위: ${pain}
+- 동반 증상: ${symp}
+- 최근 48시간 섭취 음식: ${foods}
 - 음식 상세 메모: ${a.foodNote || '없음'}
 - 주관식 상세 증상: ${a.freeText || '없음'}`;
 }
 
 async function callGemini(answers: AnalysisAnswers): Promise<unknown> {
-  const apiKey = Deno.env.get('GEMINI_API_KEY');
+  const apiKey = Deno.env.get('GEMINI_API_KEY')?.trim();
   if (!apiKey) {
     throw new Error('GEMINI_API_KEY 시크릿이 설정되어 있지 않습니다.');
   }
 
-  const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent`,
-    {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey,
-      },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
-        contents: [{ role: 'user', parts: [{ text: buildUserPrompt(answers) }] }],
-        generationConfig: {
-          responseMimeType: 'application/json',
-          temperature: 0.4,
-        },
-      }),
-    },
-  );
+  const models = ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-4-hydrogen'];
+  let lastError = '';
 
-  if (!res.ok) {
+  for (const model of models) {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
+        },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
+          contents: [{ role: 'user', parts: [{ text: buildUserPrompt(answers) }] }],
+          generationConfig: {
+            responseMimeType: 'application/json',
+            temperature: 0.4,
+          },
+        }),
+      },
+    );
+
+    if (res.ok) {
+      const data = await res.json();
+      const text: string | undefined = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (!text) throw new Error('Gemini 응답에 텍스트가 없습니다.');
+      const cleaned = text.replace(/^```json\s*/i, '').replace(/```\s*$/, '').trim();
+      return JSON.parse(cleaned);
+    }
+
     const body = await res.text();
-    throw new Error(`Gemini API 오류 (${res.status}): ${body.slice(0, 200)}`);
+    lastError = `${model} (${res.status}): ${body.slice(0, 150)}`;
+    if (res.status !== 429 && res.status !== 404 && res.status !== 503) {
+      break;
+    }
   }
 
-  const data = await res.json();
-  const text: string | undefined = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-  if (!text) throw new Error('Gemini 응답에 텍스트가 없습니다.');
-
-  return JSON.parse(text);
+  throw new Error(`Gemini API 오류 - ${lastError}`);
 }
 
 function encodeServiceKey(key: string): string {
-  return key.includes('%') ? key : encodeURIComponent(key);
+  const trimmed = key.trim();
+  return trimmed.includes('%') ? trimmed : encodeURIComponent(trimmed);
 }
 
 function isValidDiseaseArray(value: unknown): value is Record<string, unknown>[] {
@@ -135,119 +150,144 @@ Deno.serve(async (req: Request) => {
     }
 
     if (req.method === 'GET' && route === 'kcd') {
-      const query = url.searchParams.get('q');
-      if (!query) return json({ error: '검색어가 필요합니다.' }, 400);
+      const rawQuery = url.searchParams.get('q')?.trim();
+      if (!rawQuery || rawQuery === 'undefined') return json({ error: '검색어가 필요합니다.' }, 400);
 
-      const serviceKey = Deno.env.get('HLIS_API_KEY');
+      const serviceKey = Deno.env.get('HLIS_API_KEY') ?? Deno.env.get('MFDS_API_KEY');
       if (!serviceKey) return json({ error: 'HLIS_API_KEY 시크릿이 설정되어 있지 않습니다.' }, 500);
 
-      const buildHlisUrl = (medTp: number) =>
-        `https://apis.data.go.kr/B551182/diseaseInfoService1/getDissNameCodeList1?serviceKey=${encodeServiceKey(serviceKey)}&numOfRows=5&pageNo=1&sickType=1&medTp=${medTp}&diseaseType=SICK_NM&searchText=${encodeURIComponent(query)}&_type=json`;
-
-      const parseHlisError = (raw: string, status: number, kind: string) => ({
-        api: '심평원 질병정보서비스',
-        kind,
-        httpStatus: status,
-        resultCode: raw.match(/<resultCode>([\s\S]*?)<\/resultCode>/)?.[1]?.trim(),
-        resultMsg: raw.match(/<resultMsg>([\s\S]*?)<\/resultMsg>/)?.[1]?.trim() ?? raw.slice(0, 200),
-        body: raw.slice(0, 300),
-        searchTerm: query,
-      });
+      const fetchHlis = async (searchWord: string, medTp?: number) => {
+        const medParam = medTp ? `&sickType=1&medTp=${medTp}` : '';
+        const apiUrl = `https://apis.data.go.kr/B551182/diseaseInfoService1/getDissNameCodeList1?serviceKey=${encodeServiceKey(serviceKey)}&numOfRows=5&pageNo=1${medParam}&diseaseType=SICK_NM&searchText=${encodeURIComponent(searchWord)}&_type=json`;
+        const res = await fetch(apiUrl);
+        const raw = await res.text();
+        if (!res.ok || raw.trimStart().startsWith('<')) {
+          return { ok: false as const, debug: { status: res.status, raw: raw.slice(0, 200), searchWord } };
+        }
+        const data = JSON.parse(raw);
+        if (data?.OpenAPI_ServiceResponse) {
+          return { ok: false as const, debug: { error: data.OpenAPI_ServiceResponse, searchWord } };
+        }
+        const rawItems = data?.response?.body?.items?.item ?? data?.response?.body?.items;
+        const first = Array.isArray(rawItems) ? rawItems[0] : rawItems;
+        if (!first || (!first.sickCd && !first.dissCd)) {
+          return { ok: false as const, debug: { result: 'EMPTY', searchWord, medTp } };
+        }
+        return {
+          ok: true as const,
+          kcd: {
+            code: String(first.sickCd ?? first.dissCd ?? ''),
+            name: String(first.sickNm ?? first.dissNm ?? searchWord),
+          },
+        };
+      };
 
       try {
-        const fetchHlis = async (medTp: number) => {
-          const res = await fetch(buildHlisUrl(medTp));
-          const raw = await res.text();
-          if (!res.ok) return { ok: false as const, debugError: parseHlisError(raw, res.status, 'http') };
-          if (raw.trimStart().startsWith('<')) return { ok: false as const, debugError: parseHlisError(raw, res.status, 'xml') };
-          let data: Record<string, unknown>;
-          try {
-            data = JSON.parse(raw);
-          } catch {
-            return { ok: false as const, debugError: parseHlisError(raw, res.status, 'unparseable') };
-          }
-          if (data?.OpenAPI_ServiceResponse) {
-            const header = (data.OpenAPI_ServiceResponse as Record<string, unknown>)?.cmmMsgHeader as Record<string, unknown> | undefined;
-            return {
-              ok: false as const,
-              debugError: {
-                api: '심평원 질병정보서비스',
-                httpStatus: res.status,
-                resultCode: String(header?.returnReasonCode ?? ''),
-                resultMsg: String(header?.errMsg ?? '알 수 없는 오류'),
-                detail: String(header?.returnAuthMsg ?? ''),
-                searchTerm: query,
-              },
-            };
-          }
-          const items = (data as any)?.response?.body?.items?.item;
-          const first = Array.isArray(items) ? items[0] : items;
-          if (!first) return { ok: false as const, debugError: { api: '심평원 질병정보서비스', resultCode: 'EMPTY', resultMsg: '검색 결과 0건', medTp, searchTerm: query } };
-          return {
-            ok: true as const,
-            kcd: { code: String(first.sickCd ?? first.dissCd ?? ''), name: String(first.sickNm ?? first.dissNm ?? query) },
-          };
-        };
+        let attempt = await fetchHlis(rawQuery, 2);
+        if (!attempt.ok) attempt = await fetchHlis(rawQuery, 1);
+        if (!attempt.ok) attempt = await fetchHlis(rawQuery);
 
-        let attempt = await fetchHlis(2);
-        if (!attempt.ok) {
-          const retry = await fetchHlis(1);
-          if (retry.ok) attempt = retry;
+        if (!attempt.ok && rawQuery.includes(' ')) {
+          const shortWord = rawQuery.split(' ').pop()!;
+          attempt = await fetchHlis(shortWord, 2);
+          if (!attempt.ok) attempt = await fetchHlis(shortWord);
         }
+
         if (!attempt.ok) {
-          return json({ kcd: null, debugError: { ...attempt.debugError, retries: ['medTp=2', 'medTp=1'] } }, 502);
+          return json({ kcd: null, debugError: attempt.debug }, 502);
         }
         return json({ kcd: attempt.kcd });
       } catch (err) {
-        return json({ kcd: null, debugError: { api: '심평원 질병정보서비스', searchTerm: query, exception: err instanceof Error ? err.message : String(err) } }, 502);
+        return json({ kcd: null, debugError: { exception: err instanceof Error ? err.message : String(err) } }, 502);
       }
     }
 
     if (req.method === 'GET' && route === 'drugs') {
       const paramQ = url.searchParams.get('q');
       const rawKeyword = !paramQ || paramQ === 'undefined' || paramQ === 'null' || paramQ.trim() === '' ? '통증' : paramQ.trim();
-      const keyword = rawKeyword;
 
       const serviceKey = Deno.env.get('MFDS_API_KEY') ?? Deno.env.get('HLIS_API_KEY');
       if (!serviceKey) return json({ error: 'MFDS_API_KEY 시크릿이 설정되어 있지 않습니다.' }, 500);
 
-      const apiUrl = `https://apis.data.go.kr/1471000/DrbEasyDrugInfoService/getDrbEasyDrugList?serviceKey=${encodeServiceKey(serviceKey)}&numOfRows=5&pageNo=1&type=json&efcyQesitm=${encodeURIComponent(keyword)}`;
+      // 병명·약효분류어·복합 증상어를 식약처 e약은요 효능(efcyQesitm) DB에 실제 존재하는 핵심 단어로 변환
+      const toMfdsSymptomWord = (q: string): string => {
+        if (/제산|위염|위산|속쓰림|역류|식도염|위궤양/.test(q)) return '속쓰림';
+        if (/소화|체함|더부룩|과식|위장/.test(q)) return '소화불량';
+        if (/지사|설사|장염|식중독|배탈|복통|경련/.test(q)) return '복통';
+        if (/진통|두통|편두통|치통/.test(q)) return '두통';
+        if (/해열|발열|감기|인후|편도|목|콧물|코막힘|비인두/.test(q)) return '감기';
+        if (/기침|가래|기관지|천식/.test(q)) return '기침';
+        if (/알레르기|비염|두드러기|가려움|피부염|습진/.test(q)) return '알레르기';
+        if (/근육|염좌|관절|요통|허리|어깨|타박/.test(q)) return '근육통';
+        if (/변비/.test(q)) return '변비';
+        if (/멀미|어지럼|구토|메스꺼움/.test(q)) return '멀미';
+        return q.split(/\s+/).pop() || '통증';
+      };
 
-      try {
+      const callMfdsApi = async (searchWord: string) => {
+        const apiUrl = `https://apis.data.go.kr/1471000/DrbEasyDrugInfoService/getDrbEasyDrugList?serviceKey=${encodeServiceKey(serviceKey)}&numOfRows=5&pageNo=1&type=json&efcyQesitm=${encodeURIComponent(searchWord)}`;
         const res = await fetch(apiUrl);
         const raw = await res.text();
         if (!res.ok) {
-          return json({ drugs: [], debugError: { api: '식약처 e약은요', httpStatus: res.status, body: raw.slice(0, 300), searchTerm: keyword } }, 502);
+          return { ok: false as const, error: { api: '식약처 e약은요', httpStatus: res.status, body: raw.slice(0, 300), searchTerm: searchWord } };
         }
         if (raw.trimStart().startsWith('<')) {
           const resultMsg = raw.match(/<resultMsg>([\s\S]*?)<\/resultMsg>/)?.[1]?.trim();
           const resultCode = raw.match(/<resultCode>([\s\S]*?)<\/resultCode>/)?.[1]?.trim();
-          return json({ drugs: [], debugError: { api: '식약처 e약은요', httpStatus: res.status, kind: 'xml', resultCode, resultMsg: resultMsg ?? raw.slice(0, 200), searchTerm: keyword } }, 502);
+          return { ok: false as const, error: { api: '식약처 e약은요', httpStatus: res.status, kind: 'xml', resultCode, resultMsg: resultMsg ?? raw.slice(0, 200), searchTerm: searchWord } };
         }
         let data: any;
         try {
           data = JSON.parse(raw);
         } catch {
-          return json({ drugs: [], debugError: { api: '식약처 e약은요', httpStatus: res.status, kind: 'unparseable', body: raw.slice(0, 300), searchTerm: keyword } }, 502);
+          return { ok: false as const, error: { api: '식약처 e약은요', httpStatus: res.status, kind: 'unparseable', body: raw.slice(0, 300), searchTerm: searchWord } };
         }
         if (data?.OpenAPI_ServiceResponse) {
           const header = data.OpenAPI_ServiceResponse?.cmmMsgHeader;
-          return json({
-            drugs: [],
-            debugError: {
+          return {
+            ok: false as const,
+            error: {
               api: '식약처 e약은요',
               httpStatus: res.status,
               resultCode: String(header?.returnReasonCode ?? ''),
               resultMsg: String(header?.errMsg ?? '알 수 없는 오류'),
               detail: String(header?.returnAuthMsg ?? ''),
-              searchTerm: keyword,
+              searchTerm: searchWord,
             },
-          }, 502);
+          };
         }
         const items = data?.body?.items ?? data?.response?.body?.items?.item ?? data?.response?.body?.items;
         const list = Array.isArray(items) ? items : items ? [items] : [];
-        if (list.length === 0) return json({ drugs: [], debugError: { api: '식약처 e약은요', resultCode: 'EMPTY', resultMsg: '검색 결과 0건', searchTerm: keyword } });
-        const drugs = list.map((d: Record<string, unknown>) => ({
+        return { ok: true as const, list };
+      };
+
+      try {
+        // 1순위: 매핑된 식약처 표준 증상어로 먼저 조회 (예: '제산제'/'급성 위염' -> '속쓰림')
+        const mappedWord = toMfdsSymptomWord(rawKeyword);
+        let result = await callMfdsApi(mappedWord);
+
+        // API 자체 통신·인증 에러면 즉시 디버그 정보 반환
+        if (!result.ok) {
+          return json({ drugs: [], debugError: result.error }, 502);
+        }
+
+        // 2순위: 매핑 단어가 0건이고 원래 검색어와 다르면 원래 검색어로 재조회
+        if (result.list.length === 0 && mappedWord !== rawKeyword) {
+          const retry = await callMfdsApi(rawKeyword);
+          if (retry.ok && retry.list.length > 0) result = retry;
+        }
+
+        // 3순위: 그래도 0건이면 대표 상비약 키워드('통증')로 최종 폴백
+        if (result.list.length === 0 && mappedWord !== '통증') {
+          const fallback = await callMfdsApi('통증');
+          if (fallback.ok && fallback.list.length > 0) result = fallback;
+        }
+
+        if (result.list.length === 0) {
+          return json({ drugs: [], debugError: { api: '식약처 e약은요', resultCode: 'EMPTY', resultMsg: '검색 결과 0건', searchTerm: mappedWord } });
+        }
+
+        const drugs = result.list.map((d: Record<string, unknown>) => ({
           itemName: String(d.itemName ?? ''),
           entpName: String(d.entpName ?? ''),
           efficacy: String(d.efcyQesitm ?? ''),
