@@ -140,7 +140,7 @@ function filterByGender(diseases: DiseaseResult[], gender?: string | null): Dise
   });
 }
 
-const SYSTEM_PROMPT = `당신은 한국 일반인을 위한 건강 문진 보조 AI입니다. 사용자가 보낸 문진 데이터를 분석해 가장 의심되는 질환 3가지를 추론하세요.
+const SYSTEM_PROMPT = `당신은 한국 일반인을 위한 건강 문진 보조 AI입니다. 사용자가 보낸 문진 데이터를 분석해 가장 의심되는 질환 5가지를 추론하세요.
 
 응답은 반드시 아래 JSON 형식만 출력해야 합니다. 마크다운 코드펜스나 설명 문장 없이 JSON 배열만 출력하세요.
 
