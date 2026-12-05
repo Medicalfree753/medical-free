@@ -191,18 +191,20 @@ function buildUserPrompt(a: AnalysisAnswers): string {
 - 주관식 상세 증상: ${a.freeText || '없음'}`;
 }
 
-async function callGemini(answers: AnalysisAnswers): Promise<unknown> {
+async function callGemini(answers: AnalysisAnswers): Promise<{ parsed: unknown; usedModel: string }> {
   const apiKey = Deno.env.get('GEMINI_API_KEY')?.trim();
   if (!apiKey) {
     throw new Error('GEMINI_API_KEY 시크릿이 설정되어 있지 않습니다.');
   }
 
+  // 1순위 메인(Gemini 3.5 Flash Lite) -> 할당량 초과(429) 또는 미지원(404) 시 순차 폴백
   const models = [
     'gemini-3.5-flash-lite',
-    'gemini-3.1-flash-lite',
+    'gemini-3.6-flash',
+    'gemini-3.8-flash',
+    'gemini-4-hydrogen',
+    'gemini-3-flash',
     'gemini-2.5-flash-lite',
-    'gemini-2.5-flash',
-    'gemini-2.0-flash',
   ];
   let lastError = '';
 
@@ -231,7 +233,7 @@ async function callGemini(answers: AnalysisAnswers): Promise<unknown> {
       const text: string | undefined = data?.candidates?.[0]?.content?.parts?.[0]?.text;
       if (!text) throw new Error('Gemini 응답에 텍스트가 없습니다.');
       const cleaned = text.replace(/^```json\s*/i, '').replace(/```\s*$/, '').trim();
-      return JSON.parse(cleaned);
+      return { parsed: JSON.parse(cleaned), usedModel: model };
     }
 
     const body = await res.text();
@@ -379,7 +381,7 @@ Deno.serve(async (req: Request) => {
       }
 
       // 2. Cache Miss: Gemini API 호출로 실시간 분석 수행
-      const parsed = await callGemini(answers);
+      const { parsed, usedModel } = await callGemini(answers);
       if (!isValidDiseaseArray(parsed)) {
         return json({ error: 'Gemini 응답을 파싱하지 못했습니다.' }, 500);
       }
@@ -421,7 +423,7 @@ Deno.serve(async (req: Request) => {
         }
       }
 
-      return json({ source: 'ai', cached: false, diseases });
+      return json({ source: 'ai', cached: false, usedModel, diseases });
     }
 
     return json({ error: '지원하지 않는 경로입니다.' }, 404);
