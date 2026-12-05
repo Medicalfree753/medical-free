@@ -79,7 +79,13 @@ async function callGemini(answers: AnalysisAnswers): Promise<unknown> {
     throw new Error('GEMINI_API_KEY 시크릿이 설정되어 있지 않습니다.');
   }
 
-  const models = ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-4-hydrogen'];
+  const models = [
+    'gemini-3.5-flash-lite',
+    'gemini-3.1-flash-lite',
+    'gemini-2.5-flash-lite',
+    'gemini-2.5-flash',
+    'gemini-2.0-flash',
+  ];
   let lastError = '';
 
   for (const model of models) {
@@ -112,7 +118,7 @@ async function callGemini(answers: AnalysisAnswers): Promise<unknown> {
 
     const body = await res.text();
     lastError = `${model} (${res.status}): ${body.slice(0, 150)}`;
-    if (res.status !== 429 && res.status !== 404 && res.status !== 503) {
+    if (res.status !== 429 && res.status !== 404 && res.status !== 503 && res.status !== 400) {
       break;
     }
   }
@@ -209,38 +215,37 @@ Deno.serve(async (req: Request) => {
       const serviceKey = Deno.env.get('MFDS_API_KEY') ?? Deno.env.get('HLIS_API_KEY');
       if (!serviceKey) return json({ error: 'MFDS_API_KEY 시크릿이 설정되어 있지 않습니다.' }, 500);
 
-      // 병명·약효분류어·복합 증상어를 식약처 e약은요 효능(efcyQesitm) DB에 실제 존재하는 핵심 단어로 변환
       const toMfdsSymptomWord = (q: string): string => {
-        if (/제산|위염|위산|속쓰림|역류|식도염|위궤양/.test(q)) return '속쓰림';
-        if (/소화|체함|더부룩|과식|위장/.test(q)) return '소화불량';
+        if (/제산|위염|위산|속쓰림|역류|식도염|위궤양|위장/.test(q)) return '속쓰림';
+        if (/소화|체함|더부룩|과식/.test(q)) return '소화불량';
         if (/지사|설사|장염|식중독|배탈|복통|경련/.test(q)) return '복통';
-        if (/진통|두통|편두통|치통/.test(q)) return '두통';
+        if (/진통|두통|편두통|치통|소염/.test(q)) return '두통';
         if (/해열|발열|감기|인후|편도|목|콧물|코막힘|비인두/.test(q)) return '감기';
         if (/기침|가래|기관지|천식/.test(q)) return '기침';
-        if (/알레르기|비염|두드러기|가려움|피부염|습진/.test(q)) return '알레르기';
-        if (/근육|염좌|관절|요통|허리|어깨|타박/.test(q)) return '근육통';
+        if (/알레르기|항히스타민|비염|두드러기|가려움|피부염|습진|연고/.test(q)) return '알레르기';
+        if (/근육|염좌|관절|요통|허리|어깨|타박|파스/.test(q)) return '근육통';
         if (/변비/.test(q)) return '변비';
         if (/멀미|어지럼|구토|메스꺼움/.test(q)) return '멀미';
         return q.split(/\s+/).pop() || '통증';
       };
 
-      const callMfdsApi = async (searchWord: string) => {
-        const apiUrl = `https://apis.data.go.kr/1471000/DrbEasyDrugInfoService/getDrbEasyDrugList?serviceKey=${encodeServiceKey(serviceKey)}&numOfRows=5&pageNo=1&type=json&efcyQesitm=${encodeURIComponent(searchWord)}`;
+      const callMfdsApi = async (paramName: 'efcyQesitm' | 'itemName', searchWord: string) => {
+        const apiUrl = `https://apis.data.go.kr/1471000/DrbEasyDrugInfoService/getDrbEasyDrugList?serviceKey=${encodeServiceKey(serviceKey)}&numOfRows=5&pageNo=1&type=json&${paramName}=${encodeURIComponent(searchWord)}`;
         const res = await fetch(apiUrl);
         const raw = await res.text();
         if (!res.ok) {
-          return { ok: false as const, error: { api: '식약처 e약은요', httpStatus: res.status, body: raw.slice(0, 300), searchTerm: searchWord } };
+          return { ok: false as const, error: { api: '식약처 e약은요', httpStatus: res.status, body: raw.slice(0, 300), searchTerm: searchWord }, list: [] };
         }
         if (raw.trimStart().startsWith('<')) {
           const resultMsg = raw.match(/<resultMsg>([\s\S]*?)<\/resultMsg>/)?.[1]?.trim();
           const resultCode = raw.match(/<resultCode>([\s\S]*?)<\/resultCode>/)?.[1]?.trim();
-          return { ok: false as const, error: { api: '식약처 e약은요', httpStatus: res.status, kind: 'xml', resultCode, resultMsg: resultMsg ?? raw.slice(0, 200), searchTerm: searchWord } };
+          return { ok: false as const, error: { api: '식약처 e약은요', httpStatus: res.status, kind: 'xml', resultCode, resultMsg: resultMsg ?? raw.slice(0, 200), searchTerm: searchWord }, list: [] };
         }
         let data: any;
         try {
           data = JSON.parse(raw);
         } catch {
-          return { ok: false as const, error: { api: '식약처 e약은요', httpStatus: res.status, kind: 'unparseable', body: raw.slice(0, 300), searchTerm: searchWord } };
+          return { ok: false as const, error: { api: '식약처 e약은요', httpStatus: res.status, kind: 'unparseable', body: raw.slice(0, 300), searchTerm: searchWord }, list: [] };
         }
         if (data?.OpenAPI_ServiceResponse) {
           const header = data.OpenAPI_ServiceResponse?.cmmMsgHeader;
@@ -254,32 +259,34 @@ Deno.serve(async (req: Request) => {
               detail: String(header?.returnAuthMsg ?? ''),
               searchTerm: searchWord,
             },
+            list: [],
           };
         }
         const items = data?.body?.items ?? data?.response?.body?.items?.item ?? data?.response?.body?.items;
         const list = Array.isArray(items) ? items : items ? [items] : [];
-        return { ok: true as const, list };
+        return { ok: true as const, error: null, list };
       };
 
       try {
-        // 1순위: 매핑된 식약처 표준 증상어로 먼저 조회 (예: '제산제'/'급성 위염' -> '속쓰림')
         const mappedWord = toMfdsSymptomWord(rawKeyword);
-        let result = await callMfdsApi(mappedWord);
+        let result = await callMfdsApi('efcyQesitm', mappedWord);
 
-        // API 자체 통신·인증 에러면 즉시 디버그 정보 반환
         if (!result.ok) {
           return json({ drugs: [], debugError: result.error }, 502);
         }
 
-        // 2순위: 매핑 단어가 0건이고 원래 검색어와 다르면 원래 검색어로 재조회
         if (result.list.length === 0 && mappedWord !== rawKeyword) {
-          const retry = await callMfdsApi(rawKeyword);
+          const retry = await callMfdsApi('efcyQesitm', rawKeyword);
           if (retry.ok && retry.list.length > 0) result = retry;
         }
 
-        // 3순위: 그래도 0건이면 대표 상비약 키워드('통증')로 최종 폴백
+        if (result.list.length === 0) {
+          const byName = await callMfdsApi('itemName', rawKeyword);
+          if (byName.ok && byName.list.length > 0) result = byName;
+        }
+
         if (result.list.length === 0 && mappedWord !== '통증') {
-          const fallback = await callMfdsApi('통증');
+          const fallback = await callMfdsApi('efcyQesitm', '통증');
           if (fallback.ok && fallback.list.length > 0) result = fallback;
         }
 
