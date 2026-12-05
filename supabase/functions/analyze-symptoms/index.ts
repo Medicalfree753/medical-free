@@ -216,17 +216,17 @@ Deno.serve(async (req: Request) => {
       if (!serviceKey) return json({ error: 'MFDS_API_KEY 시크릿이 설정되어 있지 않습니다.' }, 500);
 
       const toMfdsSymptomWord = (q: string): string => {
-        if (/제산|위염|위산|속쓰림|역류|식도염|위궤양|위장/.test(q)) return '속쓰림';
-        if (/소화|체함|더부룩|과식/.test(q)) return '소화불량';
-        if (/지사|설사|장염|식중독|배탈|복통|경련/.test(q)) return '복통';
-        if (/진통|두통|편두통|치통|소염/.test(q)) return '두통';
-        if (/해열|발열|감기|인후|편도|목|콧물|코막힘|비인두/.test(q)) return '감기';
-        if (/기침|가래|기관지|천식/.test(q)) return '기침';
-        if (/알레르기|항히스타민|비염|두드러기|가려움|피부염|습진|연고/.test(q)) return '알레르기';
+        if (/제산|위염|위산|속쓰림|역류|식도|위궤양|위장|알마겔|겔포스/.test(q)) return '속쓰림';
+        if (/소화|체함|더부룩|과식|훼스탈|베아제/.test(q)) return '소화불량';
+        if (/지사|설사|장염|식중독|배탈|복통|경련|정로환|스멕타/.test(q)) return '복통';
+        if (/진통|두통|편두통|치통|소염|아세트아미노펜|이부프로펜|나프록센|타이레놀|게보린/.test(q)) return '두통';
+        if (/해열|발열|감기|인후|편도|목|콧물|코막힘|비인두|판콜|판피린/.test(q)) return '감기';
+        if (/기침|가래|기관지|천식|진해|거담/.test(q)) return '기침';
+        if (/알레르기|항히스타민|비염|두드러기|가려움|피부|습진|연고|지르텍/.test(q)) return '알레르기';
         if (/근육|염좌|관절|요통|허리|어깨|타박|파스/.test(q)) return '근육통';
-        if (/변비/.test(q)) return '변비';
+        if (/변비|둘코락스/.test(q)) return '변비';
         if (/멀미|어지럼|구토|메스꺼움/.test(q)) return '멀미';
-        return q.split(/\s+/).pop() || '통증';
+        return '통증'; // 매칭되지 않는 모든 애매한 키워드는 무조건 '통증'으로 검색되도록 최종 안전장치
       };
 
       const callMfdsApi = async (paramName: 'efcyQesitm' | 'itemName', searchWord: string) => {
