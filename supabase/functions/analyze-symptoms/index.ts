@@ -26,6 +26,22 @@ interface AnalysisAnswers {
   freeText?: string;
 }
 
+interface DiseaseResult {
+  diseaseName: string;
+  matchScore: number;
+  isEmergency: boolean;
+  summary: string;
+  causes: string;
+  symptoms: string[];
+  matchedUserSymptoms: string[];
+  treatments: string[];
+  department: string;
+  otcKeywords: string[];
+  drugKeyword: string;
+  diseaseKeyword: string;
+  otcGuidance: string;
+}
+
 function getSupabaseAdmin() {
   const url = Deno.env.get('SUPABASE_URL')?.trim();
   const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')?.trim();
@@ -108,6 +124,22 @@ function buildCacheKey(a: AnalysisAnswers): {
   };
 }
 
+function filterByGender(diseases: DiseaseResult[], gender?: string | null): DiseaseResult[] {
+  const maleOnlyKeywords = ['전립선', '고환', '부고환', '음낭', '음경', '정계정맥류', '발기부전'];
+  const femaleOnlyKeywords = ['자궁', '난소', '난관', '질염', '생리', '월경', '임신', '자궁경부', '유선염', '골반염'];
+
+  return diseases.filter((d) => {
+    const text = `${d.diseaseName} ${d.diseaseKeyword} ${d.summary}`;
+    if (gender === 'female') {
+      return !maleOnlyKeywords.some((kw) => text.includes(kw));
+    }
+    if (gender === 'male') {
+      return !femaleOnlyKeywords.some((kw) => text.includes(kw));
+    }
+    return true;
+  });
+}
+
 const SYSTEM_PROMPT = `당신은 한국 일반인을 위한 건강 문진 보조 AI입니다. 사용자가 보낸 문진 데이터를 분석해 가장 의심되는 질환 3가지를 추론하세요.
 
 응답은 반드시 아래 JSON 형식만 출력해야 합니다. 마크다운 코드펜스나 설명 문장 없이 JSON 배열만 출력하세요.
@@ -138,6 +170,8 @@ const SYSTEM_PROMPT = `당신은 한국 일반인을 위한 건강 문진 보조
 - drugKeyword는 약국에서 효능 검색에 쓰는 핵심 증상 단어 1개로 작성하세요.
 - symptoms, matchedUserSymptoms, otcKeywords는 반드시 한국어로 작성하세요.
 - isEmergency가 true이면 otcGuidance는 '복용 금지 - 즉시 응급실 방문 필요'로만 작성하세요.
+- 환자의 성별이 '여성'인 경우 전립선염, 전립선비대증, 고환염 등 남성 전용 신체 기관 질환은 절대 출력하지 마세요.
+- 환자의 성별이 '남성'인 경우 자궁근종, 난소낭종, 질염, 생리통, 골반염 등 여성 전용 신체 기관 질환은 절대 출력하지 마세요.
 - 의학적으로 근거 없는 추측은 하지 말고, 일반적 감별 진단 기준으로 평가하세요.`;
 
 function buildUserPrompt(a: AnalysisAnswers): string {
@@ -317,21 +351,27 @@ Deno.serve(async (req: Request) => {
             .maybeSingle();
 
           if (!selectError && cachedRow && Array.isArray(cachedRow.result_json) && cachedRow.result_json.length > 0) {
-            // 검색 횟수(hit_count) 및 최근 조회 시각 비동기 업데이트
-            await supabase
-              .from('symptom_cache')
-              .update({
-                hit_count: (Number(cachedRow.hit_count) || 1) + 1,
-                updated_at: new Date().toISOString(),
-              })
-              .eq('cache_key', cacheKey);
+            const safeCachedDiseases = filterByGender(
+              cachedRow.result_json as DiseaseResult[],
+              answers.gender,
+            );
 
-            return json({
-              source: 'ai',
-              cached: true,
-              hitCount: (Number(cachedRow.hit_count) || 1) + 1,
-              diseases: cachedRow.result_json,
-            });
+            if (safeCachedDiseases.length > 0) {
+              await supabase
+                .from('symptom_cache')
+                .update({
+                  hit_count: (Number(cachedRow.hit_count) || 1) + 1,
+                  updated_at: new Date().toISOString(),
+                })
+                .eq('cache_key', cacheKey);
+
+              return json({
+                source: 'ai',
+                cached: true,
+                hitCount: (Number(cachedRow.hit_count) || 1) + 1,
+                diseases: safeCachedDiseases,
+              });
+            }
           }
         } catch (_cacheReadErr) {
           // 캐시 조회 실패 시 서비스 중단을 막기 위해 정상 AI 호출로 진행
@@ -344,7 +384,7 @@ Deno.serve(async (req: Request) => {
         return json({ error: 'Gemini 응답을 파싱하지 못했습니다.' }, 500);
       }
 
-      const diseases = parsed.map((d) => ({
+      const rawDiseases: DiseaseResult[] = parsed.map((d) => ({
         diseaseName: String(d.diseaseName),
         matchScore: Number(d.matchScore) || 0,
         isEmergency: Boolean(d.isEmergency),
@@ -359,6 +399,9 @@ Deno.serve(async (req: Request) => {
         diseaseKeyword: String(d.diseaseKeyword ?? ''),
         otcGuidance: String(d.otcGuidance ?? ''),
       }));
+
+      // 성별 불일치 질환 2차 안전 필터링
+      const diseases = filterByGender(rawDiseases, answers.gender);
 
       // 3. AI 분석이 정상 성공한 결과를 symptom_cache 테이블에 자동 학습 저장 (upsert)
       if (supabase && cacheKey && diseases.length > 0) {
